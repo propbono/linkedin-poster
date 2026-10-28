@@ -5,6 +5,7 @@ import { Compose } from './routes/compose';
 import { Settings } from './routes/settings';
 import { AuthSuccess } from './routes/auth-success';
 import { AuthError } from './routes/auth-error';
+import { Docs } from './routes/docs';
 
 const rootRoute = createRootRoute({ component: AppLayout });
 
@@ -44,6 +45,12 @@ const authErrorRoute = createRoute({
   component: AuthError,
 });
 
+const docsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/docs',
+  component: Docs,
+});
+
 const routeTree = rootRoute.addChildren([
   dashboardRoute,
   composeRoute,
@@ -51,6 +58,7 @@ const routeTree = rootRoute.addChildren([
   settingsRoute,
   authSuccessRoute,
   authErrorRoute,
+  docsRoute,
 ]);
 
 export const router = createRouter({ routeTree, defaultPreload: 'intent' });
