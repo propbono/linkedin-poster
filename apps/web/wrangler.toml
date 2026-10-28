@@ -1,0 +1,7 @@
+# Cloudflare Pages project config for the static frontend.
+# Deploy with:  pnpm --filter @linkedin-poster/web build && wrangler pages deploy dist
+# (run from apps/web). Set VITE_API_URL to the worker's URL before building for
+# production, e.g. VITE_API_URL=https://linkedin-poster-worker.<account>.workers.dev
+name = "linkedin-poster-web"
+pages_build_output_dir = "dist"
+compatibility_date = "2025-01-01"

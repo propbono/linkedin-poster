@@ -1,0 +1,261 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useParams } from '@tanstack/react-router';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { renderMarkdown, LINKEDIN_MAX_CHARS } from '@linkedin-poster/render';
+import {
+  usePost,
+  useSettings,
+  createPosts,
+  updatePost,
+  parseMarkdownFile,
+  toLocalInput,
+  fromLocalInput,
+  nextSlotISO,
+  type ParseDraft,
+} from '../api';
+import { Preview } from '../components/Preview';
+import { AiPanel } from '../components/AiPanel';
+
+interface DraftState {
+  draft: ParseDraft;
+  scheduleLocal: string;
+}
+
+export function Compose() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const params = useParams({ strict: false }) as { postId?: string };
+  const postId = params.postId;
+  const editing = !!postId;
+
+  const postQuery = usePost(postId);
+  const settingsQuery = useSettings();
+
+  const [markdown, setMarkdown] = useState('');
+  const [scheduleLocal, setScheduleLocal] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<DraftState[]>([]);
+  const [uploadWarnings, setUploadWarnings] = useState<string[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const initializedSchedule = useRef(false);
+
+  // Prefill when editing an existing post.
+  useEffect(() => {
+    if (editing && postQuery.data) {
+      setMarkdown(postQuery.data.markdown);
+      setScheduleLocal(toLocalInput(postQuery.data.scheduled_at));
+      initializedSchedule.current = true;
+    }
+  }, [editing, postQuery.data]);
+
+  // Default schedule = first preferred slot for a new post.
+  useEffect(() => {
+    if (!editing && !initializedSchedule.current && settingsQuery.data) {
+      const slot = settingsQuery.data.preferred_time_slots[0] ?? '09:00';
+      setScheduleLocal(toLocalInput(nextSlotISO(slot)));
+      initializedSchedule.current = true;
+    }
+  }, [editing, settingsQuery.data]);
+
+  const rendered = useMemo(() => renderMarkdown(markdown), [markdown]);
+  const overLimit = rendered.char_count > LINKEDIN_MAX_CHARS;
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      const scheduled_at = fromLocalInput(scheduleLocal);
+      if (!scheduled_at) throw new Error('Pick a valid schedule time');
+      if (editing) {
+        await updatePost(postId!, { markdown, scheduled_at });
+      } else {
+        await createPosts([{ markdown, scheduled_at }]);
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['posts'] });
+      queryClient.invalidateQueries({ queryKey: ['stats'] });
+      navigate({ to: '/' });
+    },
+    onError: (err) => setError((err as Error).message),
+  });
+
+  async function handleFile(file: File) {
+    setError(null);
+    setUploadWarnings([]);
+    try {
+      const content = await file.text();
+      const parsed = await parseMarkdownFile(content);
+      setUploadWarnings(parsed.warnings);
+      setDrafts(
+        parsed.posts.map((d) => ({
+          draft: d,
+          scheduleLocal: d.scheduled_at ? toLocalInput(d.scheduled_at) : scheduleLocal,
+        })),
+      );
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  const createDraftsMutation = useMutation({
+    mutationFn: async () => {
+      const posts = drafts
+        .map((d) => ({
+          markdown: d.draft.markdown,
+          scheduled_at: fromLocalInput(d.scheduleLocal),
+        }))
+        .filter((p) => p.scheduled_at !== '');
+      if (posts.length === 0) throw new Error('At least one draft needs a schedule time');
+      return createPosts(posts);
+    },
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['posts'] });
+      queryClient.invalidateQueries({ queryKey: ['stats'] });
+      const n = res.posts.length;
+      const errCount = res.errors?.length ?? 0;
+      if (errCount > 0) setNotice(`Scheduled ${n} post(s); ${errCount} skipped with errors.`);
+      else setNotice(`Scheduled ${n} post(s).`);
+      setDrafts([]);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    },
+    onError: (err) => setError((err as Error).message),
+  });
+
+  return (
+    <div>
+      <h1>{editing ? 'Edit post' : 'Compose a post'}</h1>
+
+      {editing && postQuery.isLoading && <p className="hint">Loading…</p>}
+      {editing && postQuery.data?.status === 'POSTED' && (
+        <p className="error-text">This post has already been published and cannot be edited.</p>
+      )}
+
+      <div className="split">
+        <div className="card">
+          <h2>Markdown</h2>
+          <div className="field">
+            <textarea
+              className="editor"
+              value={markdown}
+              onChange={(e) => setMarkdown(e.target.value)}
+              placeholder={
+                '# A post title\n\nWrite your post here. **Bold** becomes plain text, - lists become • bullets, and [links](https://example.com) become URLs.\n\n#hashtag @mention'
+              }
+            />
+            <div className={`char-count ${overLimit ? 'over' : ''}`}>
+              {rendered.char_count} / {LINKEDIN_MAX_CHARS} characters
+            </div>
+          </div>
+
+          <div className="field">
+            <label>Schedule (your local time)</label>
+            <input
+              type="datetime-local"
+              value={scheduleLocal}
+              onChange={(e) => setScheduleLocal(e.target.value)}
+            />
+          </div>
+
+          {settingsQuery.data && settingsQuery.data.preferred_time_slots.length > 0 && (
+            <div className="field">
+              <label>Preferred slots</label>
+              <div className="slots">
+                {settingsQuery.data.preferred_time_slots.map((slot) => (
+                  <button
+                    key={slot}
+                    className="slot-btn"
+                    type="button"
+                    onClick={() => setScheduleLocal(toLocalInput(nextSlotISO(slot)))}
+                  >
+                    {slot}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {error && <p className="error-text">{error}</p>}
+          {notice && <p className="hint">{notice}</p>}
+
+          <button
+            className="primary"
+            disabled={saveMutation.isPending || overLimit || markdown.trim() === ''}
+            onClick={() => saveMutation.mutate()}
+          >
+            {saveMutation.isPending ? 'Saving…' : editing ? 'Update post' : 'Schedule post'}
+          </button>
+          {overLimit && (
+            <p className="error-text" style={{ marginTop: 8 }}>
+              Post is over the LinkedIn 3,000-character limit.
+            </p>
+          )}
+        </div>
+
+        <div className="card">
+          <h2>LinkedIn preview (exact text)</h2>
+          <Preview markdown={markdown} />
+        </div>
+      </div>
+
+      <AiPanel markdown={markdown} onResult={setMarkdown} />
+
+      <div className="card">
+        <h2>Upload a Markdown file</h2>
+        <p className="hint">
+          One file can hold multiple posts separated by <code>---</code>. Each post may have its
+          own <code>scheduled_at</code> in YAML frontmatter.
+        </p>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".md,.markdown,.txt,text/markdown,text/plain"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) handleFile(f);
+          }}
+        />
+        {uploadWarnings.length > 0 && (
+          <p className="hint" style={{ marginTop: 8 }}>
+            {uploadWarnings.join(' ')}
+          </p>
+        )}
+        {drafts.length > 0 && (
+          <div style={{ marginTop: 16 }}>
+            {drafts.map((d, i) => (
+              <div className="draft-item" key={i}>
+                <div className="preview" style={{ minHeight: 0, maxHeight: 200 }}>
+                  {d.draft.rendered_text || '(empty)'}
+                </div>
+                <div className="char-count">
+                  {d.draft.char_count} / {LINKEDIN_MAX_CHARS}{' '}
+                  {d.draft.too_long ? '— over limit' : ''}
+                </div>
+                <div className="field" style={{ marginTop: 8 }}>
+                  <label>Schedule post #{i + 1}</label>
+                  <input
+                    type="datetime-local"
+                    value={d.scheduleLocal}
+                    onChange={(e) =>
+                      setDrafts((prev) =>
+                        prev.map((x, xi) =>
+                          xi === i ? { ...x, scheduleLocal: e.target.value } : x,
+                        ),
+                      )
+                    }
+                  />
+                </div>
+              </div>
+            ))}
+            <button
+              className="primary"
+              disabled={createDraftsMutation.isPending}
+              onClick={() => createDraftsMutation.mutate()}
+            >
+              {createDraftsMutation.isPending ? 'Scheduling…' : 'Schedule all drafts'}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

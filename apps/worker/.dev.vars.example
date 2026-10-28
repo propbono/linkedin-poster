@@ -1,0 +1,18 @@
+# Copy this file to `.dev.vars` and fill in real values for local development.
+# In production these are set as Workers Secrets (`wrangler secret put NAME`),
+# never committed to the repo.
+
+# LinkedIn OAuth app credentials (Developer Portal -> your app -> Auth)
+LINKEDIN_CLIENT_ID=
+LINKEDIN_CLIENT_SECRET=
+
+# Used to encrypt the LinkedIn access token at rest in D1. Any long random
+# string works; change it per environment.
+TOKEN_ENCRYPTION_KEY=dev-only-change-me-to-a-long-random-string
+
+# DeepSeek API key (https://platform.deepseek.com) for the cloud AI provider.
+DEEPSEEK_API_KEY=
+
+# Optional: if set to a non-empty value, all mutating endpoints require
+# `Authorization: Bearer <AGENT_TOKEN>`. Leave empty for open local dev.
+AGENT_TOKEN=

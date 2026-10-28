@@ -1,0 +1,465 @@
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { cors } from 'hono/cors';
+import {
+  LINKEDIN_MAX_CHARS,
+  renderMarkdown,
+  splitMarkdownFile,
+  type AIAction,
+  type AIRequest,
+  type UserSettings,
+} from '@linkedin-poster/render';
+import type { Env } from './env';
+import { Repo, type CreatePostData } from './db';
+import { encryptToken } from './crypto';
+import { buildAuthorizeUrl, exchangeCode, decodeIdToken } from './oauth';
+import { runScheduler, getAuthState } from './scheduler';
+import { runAI, resolveProvider } from './ai';
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.use('*', cors({ origin: '*', allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] }));
+
+const AI_ACTIONS: AIAction[] = ['draft', 'rewrite', 'shorten', 'tone', 'hook'];
+
+function validateScheduledAt(value: unknown): string | null {
+  if (typeof value !== 'string' || value.trim() === '') return 'scheduled_at must be an ISO string';
+  if (Number.isNaN(Date.parse(value))) return `Invalid scheduled_at date: ${value}`;
+  return null;
+}
+
+interface RenderOutput {
+  rendered_text: string;
+  char_count: number;
+  has_link_card: boolean;
+  link_url: string | null;
+}
+
+/** Render Markdown and enforce the LinkedIn 3,000-char limit. */
+function renderForPost(markdown: string): { ok: true; out: RenderOutput } | { ok: false; error: string } {
+  const rendered = renderMarkdown(markdown);
+  if (rendered.char_count === 0) return { ok: false, error: 'Post is empty' };
+  if (rendered.char_count > LINKEDIN_MAX_CHARS) {
+    return {
+      ok: false,
+      error: `Post is ${rendered.char_count} characters; LinkedIn allows ${LINKEDIN_MAX_CHARS}`,
+    };
+  }
+  return {
+    ok: true,
+    out: {
+      rendered_text: rendered.text,
+      char_count: rendered.char_count,
+      has_link_card: rendered.has_link_card,
+      link_url: rendered.link_url,
+    },
+  };
+}
+
+interface PostInput {
+  markdown?: unknown;
+  scheduled_at?: unknown;
+}
+
+/** Shared create-posts logic for POST /api/posts and POST /api/agent/posts. */
+async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<string, unknown>) {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+
+  const raw = body['posts'];
+  const items: PostInput[] = Array.isArray(raw)
+    ? (raw as PostInput[])
+    : typeof body['markdown'] === 'string'
+      ? [{ markdown: body['markdown'], scheduled_at: body['scheduled_at'] }]
+      : [];
+
+  if (items.length === 0) {
+    return c.json({ error: 'Expected { posts: [{ markdown, scheduled_at }] }' }, 400);
+  }
+
+  const auth = await getAuthState(repo, c.env.TOKEN_ENCRYPTION_KEY);
+  const authorUrn = auth?.personUrn ?? null;
+  const defaultScheduled = body['default_scheduled_at'];
+
+  const created = [];
+  const errors: { index: number; error: string }[] = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    const markdown = typeof item.markdown === 'string' ? item.markdown : '';
+    const scheduled = item.scheduled_at ?? defaultScheduled;
+    const scheduleError = validateScheduledAt(scheduled);
+    if (scheduleError) {
+      errors.push({ index: i, error: scheduleError });
+      continue;
+    }
+    const rendered = renderForPost(markdown);
+    if (!rendered.ok) {
+      errors.push({ index: i, error: rendered.error });
+      continue;
+    }
+    const data: CreatePostData = {
+      markdown,
+      rendered_text: rendered.out.rendered_text,
+      char_count: rendered.out.char_count,
+      has_link_card: rendered.out.has_link_card,
+      link_url: rendered.out.link_url,
+      author_urn: authorUrn,
+      scheduled_at: scheduled as string,
+    };
+    created.push(await repo.createPost(data));
+  }
+
+  const status = created.length > 0 ? 200 : 400;
+  return c.json({ posts: created, errors }, status);
+}
+
+// ---------- health ----------
+
+app.get('/health', (c) =>
+  c.json({ ok: true, name: 'linkedin-poster-worker', now: new Date().toISOString() }),
+);
+
+app.get('/', (c) => c.json({ ok: true, endpoints: ['/health', '/api/auth', '/api/posts', '/api/settings', '/api/ai'] }));
+
+// ---------- auth ----------
+
+app.get('/api/auth/status', async (c) => {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  const auth = await getAuthState(repo, c.env.TOKEN_ENCRYPTION_KEY);
+  if (!auth) {
+    return c.json({
+      connected: false,
+      person_urn: null,
+      name: null,
+      token_expires_at: null,
+      days_until_expiry: null,
+      expires_soon: false,
+      connected_at: null,
+    });
+  }
+  const expiresAt = auth.tokenExpiresAt ? new Date(auth.tokenExpiresAt) : null;
+  const days = expiresAt ? Math.ceil((expiresAt.getTime() - Date.now()) / 86_400_000) : null;
+  return c.json({
+    connected: true,
+    person_urn: auth.personUrn,
+    name: auth.name,
+    token_expires_at: auth.tokenExpiresAt,
+    days_until_expiry: days,
+    expires_soon: days !== null && days <= 7,
+    connected_at: auth.connectedAt,
+  });
+});
+
+app.get('/api/auth/login', async (c) => {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  const state = crypto.randomUUID();
+  await repo.createOAuthState(state, 600);
+  const url = buildAuthorizeUrl(c.env.LINKEDIN_CLIENT_ID, c.env.LINKEDIN_REDIRECT_URI, state);
+  return c.redirect(url);
+});
+
+app.get('/api/auth/callback', async (c) => {
+  const appUrl = c.env.APP_URL || 'http://localhost:5173';
+  const code = c.req.query('code');
+  const state = c.req.query('state');
+  const error = c.req.query('error');
+  const errorDescription = c.req.query('error_description');
+
+  if (error) {
+    return c.redirect(`${appUrl}/auth/error?message=${encodeURIComponent(errorDescription || error)}`);
+  }
+  if (!code || !state) {
+    return c.redirect(`${appUrl}/auth/error?message=${encodeURIComponent('Missing code or state')}`);
+  }
+
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  const valid = await repo.consumeOAuthState(state);
+  if (!valid) {
+    return c.redirect(`${appUrl}/auth/error?message=${encodeURIComponent('Invalid or expired OAuth state')}`);
+  }
+
+  try {
+    const token = await exchangeCode({
+      code,
+      clientId: c.env.LINKEDIN_CLIENT_ID,
+      clientSecret: c.env.LINKEDIN_CLIENT_SECRET,
+      redirectUri: c.env.LINKEDIN_REDIRECT_URI,
+    });
+    const claims = token.id_token ? decodeIdToken(token.id_token) : {};
+    const personUrn = claims.sub ? `urn:li:person:${claims.sub}` : null;
+    const ciphertext = await encryptToken(c.env.TOKEN_ENCRYPTION_KEY, token.access_token);
+    const expiresAt = new Date(Date.now() + (token.expires_in || 5_184_000) * 1000).toISOString();
+
+    await repo.setSetting('auth', {
+      access_token_ciphertext: ciphertext,
+      person_urn: personUrn,
+      name: claims.name ?? null,
+      token_expires_at: expiresAt,
+      connected_at: new Date().toISOString(),
+      refresh_token: token.refresh_token ?? null,
+    });
+
+    return c.redirect(`${appUrl}/auth/success`);
+  } catch (err) {
+    return c.redirect(`${appUrl}/auth/error?message=${encodeURIComponent((err as Error).message)}`);
+  }
+});
+
+app.post('/api/auth/disconnect', async (c) => {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  await repo.setSetting('auth', null);
+  return c.json({ ok: true });
+});
+
+// ---------- posts ----------
+
+app.get('/api/posts', async (c) => {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  const statusParam = c.req.query('status');
+  const posts = await repo.listPosts(
+    statusParam && ['PENDING', 'POSTED', 'FAILED', 'AUTH_NEEDED'].includes(statusParam)
+      ? (statusParam as 'PENDING' | 'POSTED' | 'FAILED' | 'AUTH_NEEDED')
+      : undefined,
+  );
+  return c.json({ posts });
+});
+
+app.get('/api/posts/:id', async (c) => {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  const post = await repo.getPost(c.req.param('id'));
+  if (!post) return c.json({ error: 'Post not found' }, 404);
+  return c.json({ post });
+});
+
+app.post('/api/posts', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object') return c.json({ error: 'Invalid JSON body' }, 400);
+  return handleCreatePosts(c, body as Record<string, unknown>);
+});
+
+app.post('/api/posts/parse', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const content = body && typeof body['content'] === 'string' ? body['content'] : '';
+  if (!content) return c.json({ error: 'Expected { content: "<markdown file contents>" }' }, 400);
+
+  const { posts, warnings } = splitMarkdownFile(content);
+  const drafts = posts.map((p) => {
+    const rendered = renderMarkdown(p.markdown);
+    return {
+      markdown: p.markdown,
+      scheduled_at: p.scheduled_at ?? null,
+      rendered_text: rendered.text,
+      char_count: rendered.char_count,
+      has_link_card: rendered.has_link_card,
+      link_url: rendered.link_url,
+      too_long: rendered.char_count > LINKEDIN_MAX_CHARS,
+      frontmatter: p.frontmatter,
+    };
+  });
+  return c.json({ posts: drafts, warnings });
+});
+
+app.post('/api/posts/upload', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const content = body && typeof body['content'] === 'string' ? body['content'] : '';
+  if (!content) return c.json({ error: 'Expected { content: "<markdown file contents>" }' }, 400);
+
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  const { posts, warnings } = splitMarkdownFile(content);
+  const defaultScheduled = body['default_scheduled_at'];
+  const auth = await getAuthState(repo, c.env.TOKEN_ENCRYPTION_KEY);
+  const authorUrn = auth?.personUrn ?? null;
+
+  const created = [];
+  const errors: { index: number; error: string }[] = [];
+
+  for (let i = 0; i < posts.length; i++) {
+    const draft = posts[i]!;
+    const scheduled = draft.scheduled_at ?? defaultScheduled;
+    const scheduleError = validateScheduledAt(scheduled);
+    if (scheduleError) {
+      errors.push({ index: i, error: scheduleError });
+      continue;
+    }
+    const rendered = renderForPost(draft.markdown);
+    if (!rendered.ok) {
+      errors.push({ index: i, error: rendered.error });
+      continue;
+    }
+    created.push(
+      await repo.createPost({
+        markdown: draft.markdown,
+        rendered_text: rendered.out.rendered_text,
+        char_count: rendered.out.char_count,
+        has_link_card: rendered.out.has_link_card,
+        link_url: rendered.out.link_url,
+        author_urn: authorUrn,
+        scheduled_at: scheduled as string,
+      }),
+    );
+  }
+
+  return c.json({ posts: created, errors, warnings }, created.length > 0 ? 200 : 400);
+});
+
+app.patch('/api/posts/:id', async (c) => {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object') return c.json({ error: 'Invalid JSON body' }, 400);
+
+  const updates: Partial<CreatePostData> = {};
+  if (typeof body['markdown'] === 'string') {
+    const rendered = renderForPost(body['markdown']);
+    if (!rendered.ok) return c.json({ error: rendered.error }, 400);
+    updates.markdown = body['markdown'];
+    updates.rendered_text = rendered.out.rendered_text;
+    updates.char_count = rendered.out.char_count;
+    updates.has_link_card = rendered.out.has_link_card;
+    updates.link_url = rendered.out.link_url;
+  }
+  if (body['scheduled_at'] !== undefined) {
+    const err = validateScheduledAt(body['scheduled_at']);
+    if (err) return c.json({ error: err }, 400);
+    updates.scheduled_at = body['scheduled_at'];
+  }
+  if (Object.keys(updates).length === 0) {
+    return c.json({ error: 'Nothing to update (provide markdown and/or scheduled_at)' }, 400);
+  }
+
+  const result = await repo.updatePost(c.req.param('id'), updates);
+  if ('error' in result) return c.json({ error: result.error }, result.status);
+  return c.json({ post: result.post });
+});
+
+app.delete('/api/posts/:id', async (c) => {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  const result = await repo.deletePost(c.req.param('id'));
+  if ('error' in result) return c.json({ error: result.error }, result.status);
+  return c.json({ ok: true });
+});
+
+// ---------- stats ----------
+
+app.get('/api/stats', async (c) => {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  return c.json(await repo.stats(Number(c.env.DEFAULT_DAILY_CAP || '5')));
+});
+
+// ---------- settings ----------
+
+app.get('/api/settings', async (c) => {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  return c.json(await repo.getSettings());
+});
+
+app.put('/api/settings', async (c) => {
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object') return c.json({ error: 'Invalid JSON body' }, 400);
+
+  const current = await repo.getSettings();
+  const next: UserSettings = { ...current };
+
+  if (body['timezone'] !== undefined) {
+    if (typeof body['timezone'] !== 'string') return c.json({ error: 'timezone must be a string' }, 400);
+    next.timezone = body['timezone'];
+  }
+  if (body['preferred_time_slots'] !== undefined) {
+    if (!Array.isArray(body['preferred_time_slots'])) return c.json({ error: 'preferred_time_slots must be an array' }, 400);
+    for (const slot of body['preferred_time_slots']) {
+      if (typeof slot !== 'string' || !/^\d{2}:\d{2}$/.test(slot)) {
+        return c.json({ error: `Invalid time slot: ${slot} (expected "HH:mm")` }, 400);
+      }
+    }
+    next.preferred_time_slots = body['preferred_time_slots'];
+  }
+  if (body['ai_provider'] !== undefined) {
+    if (body['ai_provider'] !== 'deepseek' && body['ai_provider'] !== 'ollama') {
+      return c.json({ error: 'ai_provider must be "deepseek" or "ollama"' }, 400);
+    }
+    next.ai_provider = body['ai_provider'];
+  }
+  if (body['ai_model'] !== undefined) {
+    if (typeof body['ai_model'] !== 'string') return c.json({ error: 'ai_model must be a string' }, 400);
+    next.ai_model = body['ai_model'];
+  }
+
+  await repo.setSetting('prefs', next);
+  return c.json(next);
+});
+
+// ---------- ai ----------
+
+app.post('/api/ai', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object') return c.json({ error: 'Invalid JSON body' }, 400);
+  const action = body['action'];
+  if (!AI_ACTIONS.includes(action as AIAction)) {
+    return c.json({ error: `action must be one of: ${AI_ACTIONS.join(', ')}` }, 400);
+  }
+
+  const repo = new Repo(c.env.DB);
+  await repo.init();
+  const settings = await repo.getSettings();
+  const provider = body['provider'] === 'ollama' ? 'ollama' : settings.ai_provider;
+  const cfg = resolveProvider(provider, settings.ai_model, c.env.DEEPSEEK_API_KEY);
+
+  const req: AIRequest = {
+    action: action as AIAction,
+    markdown: typeof body['markdown'] === 'string' ? body['markdown'] : undefined,
+    notes: typeof body['notes'] === 'string' ? body['notes'] : undefined,
+    tone: typeof body['tone'] === 'string' ? body['tone'] : undefined,
+    provider,
+  };
+
+  try {
+    const result = await runAI(req, cfg);
+    return c.json(result);
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 502);
+  }
+});
+
+// ---------- agent / CLI ----------
+
+app.post('/api/agent/posts', async (c) => {
+  if (c.env.AGENT_TOKEN) {
+    const authz = c.req.header('Authorization');
+    if (authz !== `Bearer ${c.env.AGENT_TOKEN}`) {
+      return c.json({ error: 'Unauthorized (missing or invalid AGENT_TOKEN)' }, 401);
+    }
+  }
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object') return c.json({ error: 'Invalid JSON body' }, 400);
+  return handleCreatePosts(c, body as Record<string, unknown>);
+});
+
+// ---------- dev-only debug ----------
+
+app.post('/api/debug/run-scheduler', async (c) => {
+  if (c.env.ENVIRONMENT !== 'dev') return c.json({ error: 'Not available outside dev' }, 404);
+  const result = await runScheduler(c.env);
+  return c.json(result);
+});
+
+// ---------- exports ----------
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(runScheduler(env));
+  },
+};

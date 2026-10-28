@@ -1,0 +1,118 @@
+import { describe, it, expect } from 'vitest';
+import { renderMarkdown } from '../src/renderer';
+import { splitMarkdownFile, parseFrontmatter } from '../src/frontmatter';
+import { toLittleText } from '../src/little-text';
+
+describe('renderMarkdown', () => {
+  it('renders headings as plain lines', () => {
+    const r = renderMarkdown('# Hello World');
+    expect(r.text).toBe('Hello World');
+  });
+
+  it('strips bold and italic markers', () => {
+    const r = renderMarkdown('This is **bold** and _italic_ and *also italic*.');
+    expect(r.text).toBe('This is bold and italic and also italic.');
+  });
+
+  it('renders unordered lists as bullets', () => {
+    const r = renderMarkdown('- one\n- two\n* three');
+    expect(r.text).toBe('• one\n• two\n• three');
+  });
+
+  it('keeps ordered list numbering', () => {
+    const r = renderMarkdown('1. first\n2. second');
+    expect(r.text).toBe('1. first\n2. second');
+  });
+
+  it('turns links into plain URLs and detects a single link card', () => {
+    const r = renderMarkdown('Read [my post](https://example.com/a) now');
+    expect(r.text).toBe('Read https://example.com/a now');
+    expect(r.has_link_card).toBe(true);
+    expect(r.link_url).toBe('https://example.com/a');
+  });
+
+  it('does not emit a link card when there are multiple URLs', () => {
+    const r = renderMarkdown('[a](https://a.com) and [b](https://b.com)');
+    expect(r.has_link_card).toBe(false);
+    expect(r.urls).toEqual(['https://a.com', 'https://b.com']);
+  });
+
+  it('passes hashtags and mentions through verbatim', () => {
+    const r = renderMarkdown('Great thread by @Jane about #coding and #ai');
+    expect(r.text).toBe('Great thread by @Jane about #coding and #ai');
+  });
+
+  it('keeps inline code and fenced code literal', () => {
+    const r = renderMarkdown('Use `npm run dev`.\n\n```\nconst x = 1;\n```');
+    expect(r.text).toBe('Use npm run dev.\n\nconst x = 1;');
+  });
+
+  it('strips blockquote markers', () => {
+    const r = renderMarkdown('> a quote');
+    expect(r.text).toBe('a quote');
+  });
+
+  it('extracts bare URLs', () => {
+    const r = renderMarkdown('Check https://example.com/x now');
+    expect(r.text).toBe('Check https://example.com/x now');
+    expect(r.urls).toEqual(['https://example.com/x']);
+    expect(r.has_link_card).toBe(true);
+  });
+
+  it('reports character count in code points', () => {
+    const r = renderMarkdown('Hi 😀');
+    expect(r.text).toBe('Hi 😀');
+    expect(r.char_count).toBe(4); // H, i, space, emoji
+    expect(r.char_count).toBe([...r.text].length);
+  });
+
+  it('collapses blank line runs', () => {
+    const r = renderMarkdown('a\n\n\n\nb');
+    expect(r.text).toBe('a\n\nb');
+  });
+
+  it('keeps a lone bullet line', () => {
+    const r = renderMarkdown('- ');
+    expect(r.text).toBe('•');
+  });
+});
+
+describe('splitMarkdownFile', () => {
+  it('splits multiple posts on --- separators', () => {
+    const file = ['# Post one', '---', '# Post two'].join('\n');
+    const result = splitMarkdownFile(file);
+    expect(result.posts).toHaveLength(2);
+    expect(result.posts[0]!.markdown).toBe('# Post one');
+    expect(result.posts[1]!.markdown).toBe('# Post two');
+  });
+
+  it('parses per-post frontmatter with scheduled_at', () => {
+    const file = [
+      '---',
+      'scheduled_at: 2026-11-01T09:00:00Z',
+      '---',
+      'Hello',
+      '---',
+      'World',
+    ].join('\n');
+    const result = splitMarkdownFile(file);
+    expect(result.posts).toHaveLength(2);
+    expect(result.posts[0]!.scheduled_at).toBe('2026-11-01T09:00:00Z');
+    expect(result.posts[0]!.markdown).toBe('Hello');
+    expect(result.posts[1]!.scheduled_at).toBeUndefined();
+  });
+
+  it('normalizes date-only and space-separated scheduled_at', () => {
+    const { data } = parseFrontmatter(['---', 'scheduled_at: 2026-11-01 09:00', '---', 'x']);
+    expect(data['scheduled_at']).toBe('2026-11-01 09:00');
+    const { data: d2 } = parseFrontmatter(['---', 'when: "2026-11-01"', '---', 'x']);
+    expect(d2['when']).toBe('2026-11-01');
+  });
+});
+
+describe('toLittleText', () => {
+  it('escapes reserved characters but keeps hashtags and mentions', () => {
+    const out = toLittleText('#tag @name (parens)');
+    expect(out).toBe('#tag @name \\(parens\\)');
+  });
+});

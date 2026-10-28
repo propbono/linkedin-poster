@@ -1,0 +1,167 @@
+import { useQuery } from '@tanstack/react-query';
+import type {
+  AIRequest,
+  AIResponse,
+  AuthStatus,
+  CreatePostInput,
+  Post,
+  PostStatus,
+  Stats,
+  UserSettings,
+} from '@linkedin-poster/render';
+
+/**
+ * API client for the worker. In dev, requests go through the Vite proxy
+ * (same origin). In production, set VITE_API_URL to the worker's URL.
+ */
+const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? '';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(
+      (body as { error?: string }).error ?? `Request failed (${res.status})`,
+      res.status,
+    );
+  }
+  return body as T;
+}
+
+// ---------- queries ----------
+
+export function useStats() {
+  return useQuery({ queryKey: ['stats'], queryFn: () => request<Stats>('/api/stats') });
+}
+
+export function usePosts(status?: PostStatus) {
+  return useQuery({
+    queryKey: ['posts', status ?? 'all'],
+    queryFn: () =>
+      request<{ posts: Post[] }>(status ? `/api/posts?status=${status}` : '/api/posts').then(
+        (r) => r.posts,
+      ),
+  });
+}
+
+export function usePost(id: string | undefined) {
+  return useQuery({
+    queryKey: ['post', id],
+    queryFn: () => request<{ post: Post }>(`/api/posts/${id}`).then((r) => r.post),
+    enabled: !!id,
+  });
+}
+
+export function useAuthStatus() {
+  return useQuery({
+    queryKey: ['auth'],
+    queryFn: () => request<AuthStatus>('/api/auth/status'),
+  });
+}
+
+export function useSettings() {
+  return useQuery({
+    queryKey: ['settings'],
+    queryFn: () => request<UserSettings>('/api/settings'),
+  });
+}
+
+// ---------- api functions (for mutations) ----------
+
+export interface ParseDraft {
+  markdown: string;
+  scheduled_at: string | null;
+  rendered_text: string;
+  char_count: number;
+  has_link_card: boolean;
+  link_url: string | null;
+  too_long: boolean;
+  frontmatter: Record<string, string>;
+}
+
+export function parseMarkdownFile(content: string) {
+  return request<{ posts: ParseDraft[]; warnings: string[] }>('/api/posts/parse', {
+    method: 'POST',
+    body: JSON.stringify({ content }),
+  });
+}
+
+export function createPosts(posts: CreatePostInput[]) {
+  return request<{ posts: Post[]; errors: { index: number; error: string }[] }>('/api/posts', {
+    method: 'POST',
+    body: JSON.stringify({ posts }),
+  });
+}
+
+export function updatePost(id: string, patch: { markdown?: string; scheduled_at?: string }) {
+  return request<{ post: Post }>(`/api/posts/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deletePost(id: string) {
+  return request<{ ok: boolean }>(`/api/posts/${id}`, { method: 'DELETE' });
+}
+
+export function runAi(req: AIRequest) {
+  return request<AIResponse>('/api/ai', { method: 'POST', body: JSON.stringify(req) });
+}
+
+export function saveSettings(settings: Partial<UserSettings>) {
+  return request<UserSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(settings) });
+}
+
+export function disconnectLinkedIn() {
+  return request<{ ok: boolean }>('/api/auth/disconnect', { method: 'POST' });
+}
+
+// ---------- time helpers ----------
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** UTC ISO string -> local "YYYY-MM-DDTHH:mm" for a datetime-local input. */
+export function toLocalInput(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** local "YYYY-MM-DDTHH:mm" -> UTC ISO string. */
+export function fromLocalInput(local: string): string {
+  const d = new Date(local);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+}
+
+/** Next occurrence (local time) of an "HH:mm" slot, as a UTC ISO string. */
+export function nextSlotISO(slot: string): string {
+  const [h, m] = slot.split(':').map(Number);
+  const now = new Date();
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h ?? 0, m ?? 0, 0, 0);
+  if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
+  return d.toISOString();
+}
+
+export function linkedinUrl(urn: string | null): string | null {
+  return urn ? `https://www.linkedin.com/feed/update/${urn}` : null;
+}
+
+export function formatDate(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+}

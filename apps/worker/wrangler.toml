@@ -1,0 +1,23 @@
+name = "linkedin-poster-worker"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "linkedin-poster-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+# Non-secret config. Secrets (LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET,
+# TOKEN_ENCRYPTION_KEY, DEEPSEEK_API_KEY, AGENT_TOKEN) live in .dev.vars for
+# local dev and in Workers Secrets for production.
+APP_URL = "http://localhost:5173"
+LINKEDIN_REDIRECT_URI = "http://localhost:8787/api/auth/callback"
+DEFAULT_DAILY_CAP = "5"
+ENVIRONMENT = "dev"
