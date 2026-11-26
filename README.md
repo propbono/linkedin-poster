@@ -240,6 +240,6 @@ Before the first public deploy:
 ```bash
 pnpm build       # turbo run build            (render → worker typecheck + web build)
 pnpm typecheck   # turbo run typecheck        (all packages)
-pnpm test        # turbo run test             (render + worker unit tests)
+pnpm test        # turbo run test             (render + worker + web tests)
 pnpm dev         # render watch + wrangler dev + vite dev
 ```
