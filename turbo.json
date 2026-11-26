@@ -21,6 +21,9 @@
       "dependsOn": ["^build"]
     },
     // Long-running watchers: never cached, never part of the CI pipeline.
+    // NOTE: `turbo run dev` is not the dev entry point — it has no render-first
+    // ordering, so packages/render/dist may not exist when wrangler/vite start.
+    // Use `pnpm dev` (builds render, then runs the watchers in parallel).
     "dev": {
       "cache": false,
       "persistent": true
