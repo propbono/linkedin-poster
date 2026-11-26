@@ -13,6 +13,19 @@ TOKEN_ENCRYPTION_KEY=dev-only-change-me-to-a-long-random-string
 # DeepSeek API key (https://platform.deepseek.com) for the cloud AI provider.
 DEEPSEEK_API_KEY=
 
-# Optional: if set to a non-empty value, all mutating endpoints require
-# `Authorization: Bearer <AGENT_TOKEN>`. Leave empty for open local dev.
+# --- Access control -------------------------------------------------------
+# The app is single-operator and fails closed. Set BOTH APP_PASSWORD and
+# AUTH_SECRET to turn the login gate on (browser login + session tokens).
+# With `ENVIRONMENT = "dev"` in wrangler.toml and AUTH_SECRET empty, the gate is
+# off so local dev keeps working without secrets. Never leave a real password
+# here in production — use `wrangler secret put` instead.
+
+# Operator password for the browser login (POST /api/auth/login).
+APP_PASSWORD=
+
+# HMAC key that signs/verifies session tokens. Any long random string.
+AUTH_SECRET=
+
+# Bearer token for the CLI / external agents on /api/agent/*. When empty, the
+# agent routes are rejected (except in dev). Generate with `openssl rand -base64 48`.
 AGENT_TOKEN=

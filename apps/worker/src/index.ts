@@ -15,10 +15,46 @@ import { encryptToken } from './crypto';
 import { buildAuthorizeUrl, exchangeCode, decodeIdToken } from './oauth';
 import { runScheduler, getAuthState } from './scheduler';
 import { runAI, resolveProvider } from './ai';
+import {
+  clearLoginFailures,
+  createSessionToken,
+  loginThrottleStatus,
+  passwordMatches,
+  recordLoginFailure,
+  resolveSessionTtlSeconds,
+} from './auth';
+import { authGate, isAuthConfigured, isDevBypass } from './gate';
 
 const app = new Hono<{ Bindings: Env }>();
 
-app.use('*', cors({ origin: '*', allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] }));
+/**
+ * Explicit CORS allowlist: the deployed Pages origin (`APP_URL`) plus the local
+ * Vite dev servers. Arbitrary origins are never reflected.
+ */
+export function allowedOrigins(env: Pick<Env, 'APP_URL'>): string[] {
+  const origins = new Set<string>(['http://localhost:5173', 'http://127.0.0.1:5173']);
+  if (env.APP_URL) {
+    try {
+      origins.add(new URL(env.APP_URL).origin);
+    } catch {
+      // Ignore a malformed APP_URL rather than widening the allowlist.
+    }
+  }
+  return [...origins];
+}
+
+app.use('*', async (c, next) => {
+  const allowlist = allowedOrigins(c.env);
+  return cors({
+    origin: (origin) => (allowlist.includes(origin) ? origin : null),
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Authorization', 'Content-Type'],
+    maxAge: 600,
+  })(c, next);
+});
+
+// Auth gate for everything that is not explicitly public (see `gate.ts`).
+app.use('*', authGate);
 
 const AI_ACTIONS: AIAction[] = ['draft', 'rewrite', 'shorten', 'tone', 'hook'];
 
@@ -123,6 +159,69 @@ app.get('/health', (c) =>
 app.get('/', (c) => c.json({ ok: true, endpoints: ['/health', '/api/auth', '/api/posts', '/api/settings', '/api/ai'] }));
 
 // ---------- auth ----------
+
+/**
+ * Operator login: `{ password }` -> stateless bearer session token.
+ * Public by design, protected by the password check plus the per-IP throttle.
+ */
+app.post('/api/auth/login', async (c) => {
+  if (!isAuthConfigured(c.env)) {
+    // Local dev exception: no gate, so hand the SPA a sentinel token (any
+    // non-empty password) instead of locking the UI behind a login that cannot
+    // succeed. Never reachable outside `ENVIRONMENT=dev` without AUTH_SECRET.
+    if (isDevBypass(c.env)) {
+      const body = await c.req.json().catch(() => null);
+      const password = body && typeof body === 'object' ? (body as { password?: unknown }).password : undefined;
+      if (typeof password !== 'string' || password.length === 0) {
+        return c.json({ error: 'invalid_credentials', message: 'Invalid credentials' }, 401);
+      }
+      return c.json({
+        token: 'dev-bypass',
+        token_type: 'Bearer',
+        expires_at: null,
+        expires_in: 0,
+        dev_bypass: true,
+      });
+    }
+    return c.json(
+      {
+        error: 'auth_not_configured',
+        message: 'This worker has no APP_PASSWORD/AUTH_SECRET set, so password login is disabled.',
+      },
+      503,
+    );
+  }
+
+  const clientKey = c.req.header('cf-connecting-ip') ?? 'unknown';
+  const throttle = loginThrottleStatus(clientKey);
+  if (throttle.limited) {
+    return c.json(
+      { error: 'too_many_attempts', message: 'Too many failed logins. Try again later.' },
+      429,
+      { 'Retry-After': String(throttle.retryAfter) },
+    );
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const password = body && typeof body === 'object' ? (body as { password?: unknown }).password : undefined;
+  if (!(await passwordMatches(c.env, password))) {
+    recordLoginFailure(clientKey);
+    return c.json({ error: 'invalid_credentials', message: 'Invalid credentials' }, 401);
+  }
+
+  clearLoginFailures(clientKey);
+  const ttl = resolveSessionTtlSeconds(c.env);
+  const { token, payload } = await createSessionToken(c.env.AUTH_SECRET as string, ttl);
+  return c.json({
+    token,
+    token_type: 'Bearer',
+    expires_at: new Date(payload.exp * 1000).toISOString(),
+    expires_in: ttl,
+  });
+});
+
+/** Tokens are stateless; logout just tells the SPA/CLI to drop its token. */
+app.post('/api/auth/logout', (c) => c.json({ ok: true }));
 
 app.get('/api/auth/status', async (c) => {
   const repo = new Repo(c.env.DB);
@@ -268,7 +367,15 @@ app.post('/api/posts/parse', async (c) => {
 
 app.post('/api/posts/upload', async (c) => {
   const body = await c.req.json().catch(() => null);
-  const content = body && typeof body['content'] === 'string' ? body['content'] : '';
+  if (!body || typeof body !== 'object') {
+    return c.json({ error: 'Expected { content: "<markdown file contents>" }' }, 400);
+  }
+  return handleUploadPosts(c, body as Record<string, unknown>);
+});
+
+/** Shared by POST /api/posts/upload and its agent twin POST /api/agent/posts/upload. */
+async function handleUploadPosts(c: Context<{ Bindings: Env }>, body: Record<string, unknown>) {
+  const content = typeof body['content'] === 'string' ? body['content'] : '';
   if (!content) return c.json({ error: 'Expected { content: "<markdown file contents>" }' }, 400);
 
   const repo = new Repo(c.env.DB);
@@ -308,7 +415,7 @@ app.post('/api/posts/upload', async (c) => {
   }
 
   return c.json({ posts: created, errors, warnings }, created.length > 0 ? 200 : 400);
-});
+}
 
 app.patch('/api/posts/:id', async (c) => {
   const repo = new Repo(c.env.DB);
@@ -434,17 +541,20 @@ app.post('/api/ai', async (c) => {
 });
 
 // ---------- agent / CLI ----------
+// The agent namespace is gated by AGENT_TOKEN in `gate.ts` — no per-route check.
 
 app.post('/api/agent/posts', async (c) => {
-  if (c.env.AGENT_TOKEN) {
-    const authz = c.req.header('Authorization');
-    if (authz !== `Bearer ${c.env.AGENT_TOKEN}`) {
-      return c.json({ error: 'Unauthorized (missing or invalid AGENT_TOKEN)' }, 401);
-    }
-  }
   const body = await c.req.json().catch(() => null);
   if (!body || typeof body !== 'object') return c.json({ error: 'Invalid JSON body' }, 400);
   return handleCreatePosts(c, body as Record<string, unknown>);
+});
+
+app.post('/api/agent/posts/upload', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object') {
+    return c.json({ error: 'Expected { content: "<markdown file contents>" }' }, 400);
+  }
+  return handleUploadPosts(c, body as Record<string, unknown>);
 });
 
 // ---------- dev-only debug ----------
@@ -456,6 +566,9 @@ app.post('/api/debug/run-scheduler', async (c) => {
 });
 
 // ---------- exports ----------
+
+/** Exported for tests; the default export is what the Worker runtime uses. */
+export { app };
 
 export default {
   fetch: app.fetch,

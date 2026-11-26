@@ -1,5 +1,5 @@
 import { createRouter, createRoute, createRootRoute } from '@tanstack/react-router';
-import { AppLayout } from './components/AppLayout';
+import { AuthGate } from './components/AuthGate';
 import { Dashboard } from './routes/dashboard';
 import { Compose } from './routes/compose';
 import { Settings } from './routes/settings';
@@ -7,7 +7,7 @@ import { AuthSuccess } from './routes/auth-success';
 import { AuthError } from './routes/auth-error';
 import { Docs } from './routes/docs';
 
-const rootRoute = createRootRoute({ component: AppLayout });
+const rootRoute = createRootRoute({ component: AuthGate });
 
 const dashboardRoute = createRoute({
   getParentRoute: () => rootRoute,

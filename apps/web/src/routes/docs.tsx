@@ -33,17 +33,39 @@ function H3(props: { children: React.ReactNode }) {
 /* Content strings (kept out of JSX to avoid brace-escaping noise).   */
 /* ------------------------------------------------------------------ */
 
-const quickstartCli = `# Schedule one inline post
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 \\
+const quickstartCli = `# Log in once, then reuse the printed session token
+export TOKEN=$(node apps/cli/linkedin-posts.mjs --base http://localhost:8787 \\
+  login --password "$APP_PASSWORD" | jq -r .token)
+
+# Schedule one inline post
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --token "$TOKEN" \\
   add --markdown "# Hello world" --at "2026-12-01T09:00:00Z"
 
 # Schedule every post in a Markdown file (per-post frontmatter carries the time)
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 add week.md`;
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --token "$TOKEN" add week.md
 
-const quickstartCurl = `curl -X POST http://localhost:8787/api/agent/posts \\
+# Or let the CLI log in for you on every call
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" list`;
+
+const quickstartCurl = `# 1. Exchange the operator password for a session token
+curl -X POST http://localhost:8787/api/auth/login \\
+  -H 'Content-Type: application/json' \\
+  -d '{"password":"YOUR_APP_PASSWORD"}'
+
+# 2. Post with the agent token (or with the session token in place of it)
+curl -X POST http://localhost:8787/api/agent/posts \\
   -H 'Content-Type: application/json' \\
   -H 'Authorization: Bearer YOUR_AGENT_TOKEN' \\
   -d '{"posts":[{"markdown":"# Hello\\n\\n- one\\n- two","scheduled_at":"2026-12-01T10:00:00Z"}]}'`;
+
+const loginReq = `{ "password": "YOUR_APP_PASSWORD" }`;
+
+const loginRes = `{
+  "token": "eyJzdWIiOiJvd25lciIsImlhdCI6MTczNTY4MDAwMCwiZXhwIjoxNzM4Mjc2MDAwfQ.9m…",
+  "token_type": "Bearer",
+  "expires_at": "2026-01-30T12:00:00.000Z",
+  "expires_in": 2592000
+}`;
 
 const mdExample = `---
 scheduled_at: 2026-12-01T09:00:00Z
@@ -154,35 +176,45 @@ const statsRes = `{
   "daily_cap": 5
 }`;
 
-const cliHelp = `Usage: linkedin-posts --base <url> <list|status|parse|add|remove> ...`;
+const cliHelp = `Usage: linkedin-posts --base <url> <login|list|status|parse|add|remove> ...`;
 
-const cliStatus = `node apps/cli/linkedin-posts.mjs --base http://localhost:8787 status`;
+const cliStatus = `node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" status`;
 
-const cliList = `node apps/cli/linkedin-posts.mjs --base http://localhost:8787 list
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 list --status PENDING`;
+const cliList = `node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" list
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" list --status PENDING`;
 
-const cliParse = `node apps/cli/linkedin-posts.mjs --base http://localhost:8787 parse posts.md`;
+const cliParse = `node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" parse posts.md`;
 
 const cliAddFile = `# Use each post's frontmatter scheduled_at (default_scheduled_at is null)
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 add week.md
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" add week.md
 
 # Or override: apply --at to every post that has no frontmatter scheduled_at
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 add week.md --at "2026-12-01T09:00:00Z"`;
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" \\
+  add week.md --at "2026-12-01T09:00:00Z"
+
+# Agents can upload files with AGENT_TOKEN instead (uses /api/agent/posts/upload)
+AGENT_TOKEN=YOUR_AGENT_TOKEN node apps/cli/linkedin-posts.mjs --base http://localhost:8787 add week.md`;
 
 const cliAddMarkdown = `# --markdown mode requires --at
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 \\
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" \\
   add --markdown "# Hello world" --at "2026-12-01T09:00:00Z"`;
 
-const cliRemove = `node apps/cli/linkedin-posts.mjs --base http://localhost:8787 remove <post-id>`;
+const cliRemove = `node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" remove <post-id>`;
 
-const authNote = `# When the worker has AGENT_TOKEN set, the agent endpoint requires it:
+const authNote = `# The browser session token works on every non-public route:
+curl -X POST http://localhost:8787/api/posts \\
+  -H 'Content-Type: application/json' \\
+  -H "Authorization: Bearer $TOKEN" \\
+  -d '{"posts":[{"markdown":"# Hello","scheduled_at":"2026-12-01T10:00:00Z"}]}'
+
+# AGENT_TOKEN is accepted on /api/agent/* only:
 curl -X POST http://localhost:8787/api/agent/posts \\
   -H 'Content-Type: application/json' \\
   -H 'Authorization: Bearer YOUR_AGENT_TOKEN' \\
   -d '{"posts":[{"markdown":"# Hello","scheduled_at":"2026-12-01T10:00:00Z"}]}'
 
-# Same, via the CLI:
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --token YOUR_AGENT_TOKEN \\
+# Same, via the CLI (agent routes => add only):
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --agent-token YOUR_AGENT_TOKEN \\
   add --markdown "# Hello" --at "2026-12-01T09:00:00Z"`;
 
 const workedFile = `---
@@ -214,13 +246,13 @@ scheduled_at: 2026-12-11T09:00:00Z
 Before the weekend, confirm everything is PENDING and correctly ordered.`;
 
 const workedSteps = `# 1. Schedule the whole file (frontmatter supplies each time)
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 add week.md
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" add week.md
 
 # 2. Verify the queue
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 list
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" list
 
 # 3. Check the aggregate numbers
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 status`;
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" status`;
 
 /* ------------------------------------------------------------------ */
 /* Reference data                                                      */
@@ -230,29 +262,32 @@ interface EndpointRow {
   method: string;
   path: string;
   purpose: string;
-  agentToken: string;
+  auth: 'Public' | 'Session' | 'Agent token';
 }
 
 const endpoints: EndpointRow[] = [
-  { method: 'GET', path: '/health', purpose: 'Health check.', agentToken: 'No' },
-  { method: 'GET', path: '/', purpose: 'API index (lists the top-level endpoint groups).', agentToken: 'No' },
-  { method: 'GET', path: '/api/auth/status', purpose: 'LinkedIn connection status (connected, person_urn, expiry).', agentToken: 'No' },
-  { method: 'GET', path: '/api/auth/login', purpose: 'Start LinkedIn OAuth (302 redirect to LinkedIn).', agentToken: 'No' },
-  { method: 'GET', path: '/api/auth/callback', purpose: 'LinkedIn OAuth callback (302 redirect back to the web app).', agentToken: 'No' },
-  { method: 'POST', path: '/api/auth/disconnect', purpose: 'Clear the stored LinkedIn token.', agentToken: 'No' },
-  { method: 'GET', path: '/api/posts', purpose: 'List posts (optional ?status=PENDING|POSTED|FAILED|AUTH_NEEDED).', agentToken: 'No' },
-  { method: 'GET', path: '/api/posts/:id', purpose: 'Get a single post.', agentToken: 'No' },
-  { method: 'POST', path: '/api/posts', purpose: 'Create one or many posts from JSON.', agentToken: 'No' },
-  { method: 'POST', path: '/api/posts/parse', purpose: 'Parse a Markdown file and return rendered previews (no save).', agentToken: 'No' },
-  { method: 'POST', path: '/api/posts/upload', purpose: 'Parse a Markdown file and create the posts.', agentToken: 'No' },
-  { method: 'PATCH', path: '/api/posts/:id', purpose: 'Update markdown and/or scheduled_at (rejects POSTED posts, 409).', agentToken: 'No' },
-  { method: 'DELETE', path: '/api/posts/:id', purpose: 'Delete a post (rejects POSTED posts, 409).', agentToken: 'No' },
-  { method: 'GET', path: '/api/stats', purpose: 'Queue stats: pending/posted/failed/auth_needed + daily cap.', agentToken: 'No' },
-  { method: 'GET', path: '/api/settings', purpose: 'Read user settings.', agentToken: 'No' },
-  { method: 'PUT', path: '/api/settings', purpose: 'Update user settings.', agentToken: 'No' },
-  { method: 'POST', path: '/api/ai', purpose: 'AI draft/rewrite/shorten/tone/hook.', agentToken: 'No' },
-  { method: 'POST', path: '/api/agent/posts', purpose: 'Create posts — the agent/CLI entry point.', agentToken: 'Yes *' },
-  { method: 'POST', path: '/api/debug/run-scheduler', purpose: 'Run the scheduler now (dev only; 404 outside dev).', agentToken: 'No' },
+  { method: 'GET', path: '/health', purpose: 'Health check.', auth: 'Public' },
+  { method: 'GET', path: '/', purpose: 'API index (lists the top-level endpoint groups).', auth: 'Public' },
+  { method: 'POST', path: '/api/auth/login', purpose: 'Operator login: password -> session token.', auth: 'Public' },
+  { method: 'GET', path: '/api/auth/login', purpose: 'Start LinkedIn OAuth (302 redirect to LinkedIn).', auth: 'Public' },
+  { method: 'GET', path: '/api/auth/callback', purpose: 'LinkedIn OAuth callback (302 redirect back to the web app).', auth: 'Public' },
+  { method: 'POST', path: '/api/auth/logout', purpose: 'Acknowledge logout (tokens are stateless; the client drops it).', auth: 'Session' },
+  { method: 'GET', path: '/api/auth/status', purpose: 'LinkedIn connection status (connected, person_urn, expiry).', auth: 'Session' },
+  { method: 'POST', path: '/api/auth/disconnect', purpose: 'Clear the stored LinkedIn token.', auth: 'Session' },
+  { method: 'GET', path: '/api/posts', purpose: 'List posts (optional ?status=PENDING|POSTED|FAILED|AUTH_NEEDED).', auth: 'Session' },
+  { method: 'GET', path: '/api/posts/:id', purpose: 'Get a single post.', auth: 'Session' },
+  { method: 'POST', path: '/api/posts', purpose: 'Create one or many posts from JSON.', auth: 'Session' },
+  { method: 'POST', path: '/api/posts/parse', purpose: 'Parse a Markdown file and return rendered previews (no save).', auth: 'Session' },
+  { method: 'POST', path: '/api/posts/upload', purpose: 'Parse a Markdown file and create the posts.', auth: 'Session' },
+  { method: 'PATCH', path: '/api/posts/:id', purpose: 'Update markdown and/or scheduled_at (rejects POSTED posts, 409).', auth: 'Session' },
+  { method: 'DELETE', path: '/api/posts/:id', purpose: 'Delete a post (rejects POSTED posts, 409).', auth: 'Session' },
+  { method: 'GET', path: '/api/stats', purpose: 'Queue stats: pending/posted/failed/auth_needed + daily cap.', auth: 'Session' },
+  { method: 'GET', path: '/api/settings', purpose: 'Read user settings.', auth: 'Session' },
+  { method: 'PUT', path: '/api/settings', purpose: 'Update user settings.', auth: 'Session' },
+  { method: 'POST', path: '/api/ai', purpose: 'AI draft/rewrite/shorten/tone/hook.', auth: 'Session' },
+  { method: 'POST', path: '/api/agent/posts', purpose: 'Create posts — the agent/CLI entry point.', auth: 'Agent token' },
+  { method: 'POST', path: '/api/agent/posts/upload', purpose: 'Parse a Markdown file and create the posts (agent entry point).', auth: 'Agent token' },
+  { method: 'POST', path: '/api/debug/run-scheduler', purpose: 'Run the scheduler now (dev only; 404 outside dev).', auth: 'Session' },
 ];
 
 interface CliCommand {
@@ -262,17 +297,20 @@ interface CliCommand {
 }
 
 const cliCommands: CliCommand[] = [
+  { command: 'login', purpose: 'Print a session token for the operator password.', endpoint: 'POST /api/auth/login' },
   { command: 'status', purpose: 'Print aggregate queue stats as JSON.', endpoint: 'GET /api/stats' },
   { command: 'list [--status S]', purpose: 'Print one line per post (id, status, time, text).', endpoint: 'GET /api/posts[?status=]' },
   { command: 'parse <file>', purpose: 'Render a Markdown file to previews without saving.', endpoint: 'POST /api/posts/parse' },
-  { command: 'add <file> [--at ISO]', purpose: 'Upload a Markdown file and create its posts.', endpoint: 'POST /api/posts/upload' },
-  { command: 'add --markdown <text> --at ISO', purpose: 'Create a single post from inline Markdown.', endpoint: 'POST /api/posts' },
+  { command: 'add <file> [--at ISO]', purpose: 'Upload a Markdown file and create its posts.', endpoint: 'POST /api/posts/upload · /api/agent/posts/upload' },
+  { command: 'add --markdown <text> --at ISO', purpose: 'Create a single post from inline Markdown.', endpoint: 'POST /api/posts · /api/agent/posts' },
   { command: 'remove <id>', purpose: 'Delete a post.', endpoint: 'DELETE /api/posts/:id' },
 ];
 
 const cliFlags = [
   ['--base <url>', 'Worker base URL.', 'http://localhost:8787'],
-  ['--token <token>', 'AGENT_TOKEN bearer value (sent as Authorization header).', 'unset'],
+  ['--password <pw>', 'Operator password (APP_PASSWORD). The CLI logs in and reuses the session token.', 'LINKEDIN_POSTER_PASSWORD'],
+  ['--token <token>', 'Existing session token, sent as Authorization: Bearer.', 'LINKEDIN_POSTER_TOKEN'],
+  ['--agent-token <tok>', 'AGENT_TOKEN; `add` then uses the /api/agent/* routes.', 'AGENT_TOKEN'],
   ['--at <iso>', 'Default scheduled_at for `add` (file mode); required for `add --markdown`.', 'unset'],
   ['--status <s>', 'Filter for `list` (PENDING/POSTED/FAILED/AUTH_NEEDED).', 'unset'],
   ['--markdown <text>', 'Inline Markdown for `add` instead of a file.', 'unset'],
@@ -294,17 +332,20 @@ export function Docs() {
         <P>
           The fastest way to schedule posts is the <code>POST /api/agent/posts</code> endpoint (or
           the CLI <code>add</code> command, which wraps <code>/api/posts</code> and{' '}
-          <code>/api/posts/upload</code>). Posts land in the queue as <code>PENDING</code> and are
-          published by the worker cron once <code>scheduled_at</code> arrives.
+          <code>/api/posts/upload</code> with your session token, or{' '}
+          <code>/api/agent/posts[/upload]</code> with <code>AGENT_TOKEN</code>). Posts land in the
+          queue as <code>PENDING</code> and are published by the worker cron once{' '}
+          <code>scheduled_at</code> arrives.
         </P>
 
         <H3>CLI</H3>
         <Code>{quickstartCli}</Code>
 
-        <H3>HTTP (agent endpoint)</H3>
+        <H3>HTTP</H3>
         <P>
-          Omit the <code>Authorization</code> header if the worker has no <code>AGENT_TOKEN</code>{' '}
-          set. See section 5.
+          Every non-public route needs <code>Authorization: Bearer</code> — either the session
+          token from <code>POST /api/auth/login</code> or, on <code>/api/agent/*</code> only,{' '}
+          <code>AGENT_TOKEN</code>. See section 5.
         </P>
         <Code>{quickstartCurl}</Code>
 
@@ -362,9 +403,8 @@ export function Docs() {
 
       <Section title="3. HTTP API reference">
         <P>
-          Every route in <code>apps/worker/src/index.ts</code>. “Agent token” means the endpoint
-          requires the <code>AGENT_TOKEN</code> bearer header — and only when the worker has one
-          configured (see section 5).
+          Every route in <code>apps/worker/src/index.ts</code> with its credential tier. The gate
+          lives in <code>apps/worker/src/gate.ts</code>; see section 5.
         </P>
         <table>
           <thead>
@@ -372,7 +412,7 @@ export function Docs() {
               <th>Method</th>
               <th>Path</th>
               <th>Purpose</th>
-              <th>Agent token</th>
+              <th>Auth</th>
             </tr>
           </thead>
           <tbody>
@@ -381,12 +421,26 @@ export function Docs() {
                 <td><code>{e.method}</code></td>
                 <td><code>{e.path}</code></td>
                 <td>{e.purpose}</td>
-                <td className={e.agentToken === 'No' ? 'badge-no' : 'badge-yes'}>{e.agentToken}</td>
+                <td className={e.auth === 'Public' ? 'badge-no' : 'badge-yes'}>{e.auth}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        <p className="hint">* Required only when the worker has <code>AGENT_TOKEN</code> set.</p>
+        <p className="hint">
+          “Session” = <code>Authorization: Bearer &lt;session token&gt;</code>; “Agent token” ={' '}
+          <code>Authorization: Bearer &lt;AGENT_TOKEN&gt;</code>.
+        </p>
+
+        <H3>POST /api/auth/login</H3>
+        <P>
+          Exchange the operator password (<code>APP_PASSWORD</code>) for a stateless session token.
+          Public, throttled after 5 failed attempts per IP per 15 minutes (<code>429</code> +{' '}
+          <code>Retry-After</code>).
+        </P>
+        <P>Request:</P>
+        <Code>{loginReq}</Code>
+        <P>Response (401 for a wrong password, 503 when the worker has no gate secrets):</P>
+        <Code>{loginRes}</Code>
 
         <H3>POST /api/posts</H3>
         <P>Create one or many posts. Accepts an array or the single-post shortcut.</P>
@@ -501,21 +555,55 @@ export function Docs() {
         <Code>{cliRemove}</Code>
       </Section>
 
-      <Section title="5. Agent authentication">
+      <Section title="5. Authentication">
         <P>
-          <code>AGENT_TOKEN</code> is an optional Worker secret (in <code>.dev.vars</code> locally,
-          via <code>wrangler secret put</code> in production). When it is empty/unset, the worker is
-          fully open — including <code>/api/agent/posts</code>.
+          This is a single-operator app with no user accounts and it <strong>fails closed</strong>.
+          Three Worker secrets cover it: <code>APP_PASSWORD</code> (browser login),{' '}
+          <code>AUTH_SECRET</code> (signs session tokens) and <code>AGENT_TOKEN</code> (CLI /
+          agents).
         </P>
+
+        <H3>Public routes (no credential)</H3>
+        <ul>
+          <li><code>GET /health</code>, <code>GET /</code></li>
+          <li><code>POST /api/auth/login</code> — operator password → session token</li>
+          <li><code>GET /api/auth/login</code> — start LinkedIn OAuth</li>
+          <li><code>GET /api/auth/callback</code> — LinkedIn OAuth callback (its <code>state</code> check is unchanged)</li>
+        </ul>
+        <P>Everything else under <code>/api/*</code> needs a credential.</P>
+
+        <H3>Session token (browser, and the CLI's non-agent commands)</H3>
         <P>
-          When it <em>is</em> set, exactly one route checks it: <code>POST /api/agent/posts</code>{' '}
-          requires <code>Authorization: Bearer &lt;AGENT_TOKEN&gt;</code> and otherwise returns{' '}
-          <code>401 {'{ "error": "Unauthorized (missing or invalid AGENT_TOKEN)" }'}</code>. All
-          other routes — including <code>POST /api/posts</code>, <code>PATCH</code>, and{' '}
-          <code>DELETE</code> — are not guarded by <code>AGENT_TOKEN</code> in the current code
-          (single-user local app).
+          <code>POST /api/auth/login</code> returns a stateless token:{' '}
+          <code>base64url(payload).base64url(HMAC-SHA256)</code> over{' '}
+          <code>{'{ sub: "owner", iat, exp }'}</code>, signed with <code>AUTH_SECRET</code>. The
+          default lifetime is 30 days (<code>SESSION_TTL_SECONDS</code> overrides it). Send it as{' '}
+          <code>Authorization: Bearer &lt;token&gt;</code>. Expired, tampered or missing tokens get{' '}
+          <code>401 {'{ "error": "unauthorized" }'}</code>.
+        </P>
+        <P className="hint">
+          <code>GET /api/auth/status</code> is gated (it exposes the connected LinkedIn name and
+          URN), so the web app treats its 401 as “not signed in”.
+        </P>
+
+        <H3>AGENT_TOKEN (agents)</H3>
+        <P>
+          <code>AGENT_TOKEN</code> is accepted on <code>/api/agent/*</code> only —{' '}
+          <code>POST /api/agent/posts</code> and <code>POST /api/agent/posts/upload</code>. It is
+          rejected everywhere else, and when it is not configured the agent routes reject requests
+          too (except in local dev).
         </P>
         <Code>{authNote}</Code>
+
+        <H3>Fail closed &amp; throttling</H3>
+        <P>
+          If <code>APP_PASSWORD</code> or <code>AUTH_SECRET</code> is missing, gated routes return{' '}
+          <code>503 {'{ "error": "auth_not_configured" }'}</code> instead of allowing access -
+          the only exception is <code>ENVIRONMENT=dev</code> with no <code>AUTH_SECRET</code>, which
+          keeps local <code>pnpm dev</code> open. Login failures are throttled per IP (5 per 15
+          minutes → <code>429</code> + <code>Retry-After</code>); in production also add a
+          Cloudflare WAF rate-limit rule on <code>POST /api/auth/login</code>.
+        </P>
       </Section>
 
       <Section title="6. Worked example">

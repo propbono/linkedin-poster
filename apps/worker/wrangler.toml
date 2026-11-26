@@ -15,9 +15,15 @@ crons = ["*/15 * * * *"]
 
 [vars]
 # Non-secret config. Secrets (LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET,
-# TOKEN_ENCRYPTION_KEY, DEEPSEEK_API_KEY, AGENT_TOKEN) live in .dev.vars for
-# local dev and in Workers Secrets for production.
+# TOKEN_ENCRYPTION_KEY, DEEPSEEK_API_KEY, APP_PASSWORD, AUTH_SECRET, AGENT_TOKEN)
+# live in .dev.vars for local dev and in Workers Secrets for production.
+#
+# ENVIRONMENT="dev" keeps the auth gate off while AUTH_SECRET is unset, so local
+# `pnpm dev` works without secrets. Set ENVIRONMENT="production" before deploying
+# publicly (a missing secret then fails closed with 503, never open).
 APP_URL = "http://localhost:5173"
 LINKEDIN_REDIRECT_URI = "http://localhost:8787/api/auth/callback"
 DEFAULT_DAILY_CAP = "5"
 ENVIRONMENT = "dev"
+# Optional session lifetime in seconds (default 30 days).
+# SESSION_TTL_SECONDS = "2592000"
