@@ -71,27 +71,50 @@ pnpm dev
 - Worker: http://localhost:8787 (API, `/health`)
 - Web:   http://localhost:5173 (proxies `/api` and `/health` to the worker)
 
+Local dev runs with the auth gate **off** while `ENVIRONMENT=dev` and no
+`AUTH_SECRET` is set in `.dev.vars`: the login screen accepts any non-empty
+password and hands the SPA a `dev-bypass` token. To exercise real login locally,
+set both `APP_PASSWORD` and `AUTH_SECRET` (see “Authentication & access control”).
+
 The worker also exposes a dev-only manual scheduler trigger at
 `POST http://localhost:8787/api/debug/run-scheduler` (instead of waiting for
-the 15-min cron).
+the 15-min cron). It sits behind the session gate like everything else.
 
 ### Quick API smoke test
 
 ```bash
 curl http://localhost:8787/health
-curl -X POST http://localhost:8787/api/posts -H 'Content-Type: application/json' \
+
+# Everything below needs a credential; get a session token with the operator password
+export TOKEN=$(curl -s -X POST http://localhost:8787/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d "{\"password\":\"$APP_PASSWORD\"}" | jq -r .token)
+
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8787/api/stats
+curl -X POST http://localhost:8787/api/posts \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"posts":[{"markdown":"# Hello\n\n- one\n- two","scheduled_at":"2026-12-01T10:00:00Z"}]}'
-curl http://localhost:8787/api/stats
 ```
 
 ### CLI
 
 ```bash
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 status
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 list
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 parse posts.md
-node apps/cli/linkedin-posts.mjs --base http://localhost:8787 add posts.md --at "2026-12-01T09:00:00Z"
+# Log in once with the operator password and print a session token
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 login --password "$APP_PASSWORD"
+
+# Or let the CLI log in for you (env: LINKEDIN_POSTER_PASSWORD)
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" status
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" list
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" parse posts.md
+node apps/cli/linkedin-posts.mjs --base http://localhost:8787 --password "$APP_PASSWORD" add posts.md --at "2026-12-01T09:00:00Z"
+
+# Agents/CLIs can post with AGENT_TOKEN instead (it only authorises /api/agent/*)
+AGENT_TOKEN=… node apps/cli/linkedin-posts.mjs --base http://localhost:8787 add posts.md
 ```
+
+`--token` / `LINKEDIN_POSTER_TOKEN` accepts an existing session token. `AGENT_TOKEN`
+covers only the agent routes, so it is enough for `add` but not for
+`status`/`list`/`parse`/`remove` (those need the operator password or a session token).
 
 One file can hold many posts separated by `---`; each may carry per-post YAML
 frontmatter with `scheduled_at`.
@@ -116,13 +139,56 @@ preview is byte-for-byte what LinkedIn receives.
 
 | Where | Values |
 |---|---|
-| `apps/worker/wrangler.toml` `[vars]` | `APP_URL`, `LINKEDIN_REDIRECT_URI`, `DEFAULT_DAILY_CAP`, `ENVIRONMENT` |
-| Worker secrets (`.dev.vars` locally, `wrangler secret put` in prod) | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`, `TOKEN_ENCRYPTION_KEY`, `DEEPSEEK_API_KEY`, `AGENT_TOKEN` (optional) |
+| `apps/worker/wrangler.toml` `[vars]` | `APP_URL`, `LINKEDIN_REDIRECT_URI`, `DEFAULT_DAILY_CAP`, `ENVIRONMENT`, `SESSION_TTL_SECONDS` (optional) |
+| Worker secrets (`.dev.vars` locally, `wrangler secret put` in prod) | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`, `TOKEN_ENCRYPTION_KEY`, `DEEPSEEK_API_KEY`, **`APP_PASSWORD`**, **`AUTH_SECRET`**, `AGENT_TOKEN` |
 
 **Token storage note:** Cloudflare Worker secrets cannot be written at runtime,
 so the 60-day LinkedIn access token (which changes on every re-auth) is stored
 **encrypted (AES-GCM) in D1**, with the key held in the `TOKEN_ENCRYPTION_KEY`
 Worker secret. See `apps/worker/src/crypto.ts`.
+
+## Authentication & access control
+
+The app is single-operator (no accounts, roles or sessions table) and **fails
+closed**. Gate implementation: `apps/worker/src/gate.ts` + `apps/worker/src/auth.ts`.
+
+| Credential | Who | Used for |
+|---|---|---|
+| `APP_PASSWORD` | browser operator | `POST /api/auth/login` → session token |
+| `AGENT_TOKEN` | CLI / external agents | `Authorization: Bearer $AGENT_TOKEN` on `/api/agent/*` |
+| `AUTH_SECRET` | worker | HMAC key that signs and verifies session tokens |
+
+**Public (no credential):** `GET /health`, `GET /`, `POST /api/auth/login`
+(password → token), `GET /api/auth/login` (LinkedIn OAuth start),
+`GET /api/auth/callback` (OAuth callback; its `state` check is unchanged), and
+CORS preflight. **Everything else** under `/api/*` needs a session token.
+
+- **Session tokens** are stateless: `base64url(payload).base64url(HMAC-SHA256)`
+  over `{ sub: "owner", iat, exp }`. Default TTL 30 days, override with
+  `SESSION_TTL_SECONDS`. Signature, payload and `exp` are verified with
+  constant-time comparison; expired/tampered tokens → `401 { "error": "unauthorized" }`.
+- **Password check** compares equal-length SHA-256 digests in constant time, so a
+  wrong-length guess costs the same as a wrong value. Failures are generic
+  (`Invalid credentials`) and never distinguish the two.
+- **`GET /api/auth/status` is gated** (it exposes the owner's LinkedIn name and
+  URN). The SPA treats its 401 as "not signed in" and shows the login screen.
+  `GET /api/auth/login` stays public because the SPA reaches it by plain
+  navigation, which cannot carry an `Authorization` header.
+- **Brute-force protection:** per-isolate in-memory limiter keyed by
+  `cf-connecting-ip` — 5 failures / 15 min → `429` with `Retry-After`. Isolates
+  are ephemeral and not shared, so add a Cloudflare **WAF rate-limiting rule on
+  `POST /api/auth/login`** as the durable second layer when deploying.
+- **CORS:** only the `APP_URL` origin plus `http://localhost:5173` and
+  `http://127.0.0.1:5173`; `Authorization` and `Content-Type` are allowed.
+  Arbitrary origins are never reflected.
+- **Fail closed:** when `APP_PASSWORD` or `AUTH_SECRET` is missing, gated routes
+  answer `503 { "error": "auth_not_configured" }` and password login is refused.
+  **Dev exception:** with `ENVIRONMENT=dev` and `AUTH_SECRET` unset the gate is
+  off, so `pnpm dev` works without secrets. Anything other than `ENVIRONMENT=dev`
+  (including unset) is treated as production. Set both secrets, or neither.
+- The web app keeps the session token in `localStorage`, sends it as
+  `Authorization: Bearer`, and clears it on any 401 or on **Sign out**.
+  `APP_PASSWORD` and `AUTH_SECRET` are never shipped to the browser.
 
 ## LinkedIn setup (once, before real posting)
 
@@ -147,6 +213,9 @@ wrangler secret put LINKEDIN_CLIENT_ID
 wrangler secret put LINKEDIN_CLIENT_SECRET
 wrangler secret put TOKEN_ENCRYPTION_KEY
 wrangler secret put DEEPSEEK_API_KEY
+wrangler secret put APP_PASSWORD             # long random operator password (browser login)
+wrangler secret put AUTH_SECRET              # long random HMAC key (session token signing)
+wrangler secret put AGENT_TOKEN              # bearer token for CLI / agents
 wrangler deploy
 
 # Web (Pages)
@@ -154,6 +223,17 @@ cd apps/web
 VITE_API_URL=https://linkedin-poster-worker.<account>.workers.dev pnpm build
 wrangler pages deploy dist
 ```
+
+Before the first public deploy:
+
+1. Set `ENVIRONMENT = "production"` in `apps/worker/wrangler.toml` (and
+   `APP_URL` to the Pages origin — it is also the CORS allowlist) so a missing
+   secret returns `503` instead of falling back to the dev bypass.
+2. Generate long random values, e.g. `openssl rand -base64 48` for
+   `APP_PASSWORD`, `AUTH_SECRET` and `AGENT_TOKEN`.
+3. Add a Cloudflare **WAF rate-limit rule** on `POST /api/auth/login`
+   (e.g. 10 requests / minute / IP). The in-worker limiter is per isolate and
+   therefore only a best-effort first layer.
 
 ## Commands
 

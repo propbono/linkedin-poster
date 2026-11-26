@@ -9,10 +9,14 @@ import type {
   Stats,
   UserSettings,
 } from '@linkedin-poster/render';
+import { clearSessionToken, getSessionToken } from './auth';
 
 /**
  * API client for the worker. In dev, requests go through the Vite proxy
  * (same origin). In production, set VITE_API_URL to the worker's URL.
+ *
+ * Every call carries the operator session token; a 401 clears it and the app
+ * falls back to the login screen (see `AuthGate`).
  */
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? '';
 
@@ -25,21 +29,50 @@ export class ApiError extends Error {
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
+  const token = getSessionToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401) clearSessionToken();
     throw new ApiError(
-      (body as { error?: string }).error ?? `Request failed (${res.status})`,
+      (body as { error?: string; message?: string }).message ??
+        (body as { error?: string }).error ??
+        `Request failed (${res.status})`,
       res.status,
     );
   }
   return body as T;
+}
+
+// ---------- auth ----------
+
+export interface LoginResponse {
+  token: string;
+  token_type: string;
+  /** `null` in the local-dev bypass (no gate configured). */
+  expires_at: string | null;
+  expires_in: number;
+  /** True when the worker runs with the gate off (`ENVIRONMENT=dev`, no AUTH_SECRET). */
+  dev_bypass?: boolean;
+}
+
+/** Exchange the operator password for a session token. */
+export function login(password: string) {
+  return request<LoginResponse>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  });
+}
+
+/** Drop the local token. Tokens are stateless, so this is all that is needed. */
+export function signOut(): void {
+  clearSessionToken();
 }
 
 // ---------- queries ----------

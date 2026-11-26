@@ -15,11 +15,17 @@ Snapshot as of 2026-10-29.
 9. **CLI / agent access** — CLI + `/api/agent/posts` endpoint
 10. **Reconnect reminder** — expiry banner
 11. **Docs page** — `/docs` (API + CLI + agent how-to)
+12. **Access control** — single-operator auth gate: operator password → 30-day session
+    token for the browser, `AGENT_TOKEN` for `/api/agent/*`, explicit CORS allowlist,
+    per-IP login throttle, fail-closed when secrets are missing
 
 ## Implemented, needs one-time setup to use
 
 - **Real posting** — create a LinkedIn dev app + add "Share on LinkedIn"; credentials → `apps/worker/.dev.vars`
 - **AI** — add `DEEPSEEK_API_KEY` to `apps/worker/.dev.vars` (or run Ollama)
+- **Login (before any public deploy)** — set `APP_PASSWORD`, `AUTH_SECRET` and
+  `AGENT_TOKEN` Worker secrets and `ENVIRONMENT = "production"`; a WAF rate-limit
+  rule on `POST /api/auth/login` is recommended (see README "Deploying")
 
 ## Still pending (future features)
 

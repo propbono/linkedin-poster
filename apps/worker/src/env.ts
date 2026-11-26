@@ -11,9 +11,22 @@ export interface Env {
   TOKEN_ENCRYPTION_KEY: string;
   /** DeepSeek API key for the cloud AI provider (secret). */
   DEEPSEEK_API_KEY: string;
-  /** Optional bearer token guarding mutating endpoints. Empty = open. */
+  /**
+   * Bearer token for the CLI / agent namespace (`/api/agent/*`). When unset the
+   * agent routes are rejected (except in `ENVIRONMENT=dev`).
+   */
   AGENT_TOKEN?: string;
-  /** Frontend origin, used to redirect after the OAuth callback. */
+  /**
+   * Single operator password for the browser login (`POST /api/auth/login`).
+   * Optional binding so local dev can run without secrets; the app fails closed
+   * when it is missing (see `gate.ts`).
+   */
+  APP_PASSWORD?: string;
+  /** HMAC key used to sign/verify stateless session tokens (Worker secret). */
+  AUTH_SECRET?: string;
+  /** Session lifetime in seconds (default 30 days). Non-secret config. */
+  SESSION_TTL_SECONDS?: string;
+  /** Frontend origin, used to redirect after the OAuth callback and for CORS. */
   APP_URL: string;
   /** Max posts published per UTC day (safety cap). */
   DEFAULT_DAILY_CAP: string;
