@@ -21,10 +21,13 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 ```bash
 pnpm install
 pnpm dev          # render watch + wrangler dev (8787) + vite dev (5173)
-pnpm test         # render + worker unit tests
-pnpm build        # render + worker typecheck + web build
+pnpm test         # turbo run test  (render + worker vitest)
+pnpm typecheck    # turbo run typecheck
+pnpm build        # turbo run build (render → worker typecheck + web vite build)
 ```
 
+- Build/typecheck/test run through Turborepo (`turbo.json`); the only real task edge is `^build` → `packages/render/dist` before worker/web. `deploy` is intentionally not a turbo task (`turbo run deploy` errors), so no pipeline can deploy. CI: `.github/workflows/ci.yml` (typecheck → test → build, no secrets, no deploy).
+- `pnpm dev` stays a plain pnpm script (not turbo) because turbo would start the watchers before `packages/render/dist` exists.
 - Worker needs `apps/worker/.dev.vars` (copy from `.dev.vars.example`). No Cloudflare auth required for local dev.
 - Manual scheduler trigger (dev only): `POST /api/debug/run-scheduler`.
 

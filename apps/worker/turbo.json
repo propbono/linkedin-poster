@@ -1,0 +1,11 @@
+{
+  // apps/worker's "build" script is `tsc --noEmit` (a typecheck), so it emits
+  // no artifacts. Declaring this keeps root `outputs: ["dist/**"]` honest and
+  // avoids turbo's "no output files found" warning on every cold build.
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "outputs": []
+    }
+  }
+}

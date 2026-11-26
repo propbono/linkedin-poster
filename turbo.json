@@ -1,0 +1,34 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "ui": "stream",
+  "tasks": {
+    // Every package with a `build` script runs after its workspace
+    // dependencies have been built, so `@linkedin-poster/render` emits
+    // dist/index.js + dist/index.d.ts before `worker`/`web` typecheck.
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
+    },
+    // `apps/worker` and `apps/web` import @linkedin-poster/render, whose
+    // package.json "types" points at dist/index.d.ts. Without `^build` a
+    // fresh checkout typechecks against missing declarations.
+    "typecheck": {
+      "dependsOn": ["^build"]
+    },
+    // No `outputs` until vitest coverage is enabled (no `coverage/` is
+    // produced today); add "coverage/**" here when it is.
+    "test": {
+      "dependsOn": ["^build"]
+    },
+    // Long-running watchers: never cached, never part of the CI pipeline.
+    // NOTE: `turbo run dev` is not the dev entry point — it has no render-first
+    // ordering, so packages/render/dist may not exist when wrangler/vite start.
+    // Use `pnpm dev` (builds render, then runs the watchers in parallel).
+    "dev": {
+      "cache": false,
+      "persistent": true
+    }
+    // `deploy` (apps/worker) is deliberately absent: nothing in the pipeline
+    // can invoke it, and CI must never deploy.
+  }
+}
