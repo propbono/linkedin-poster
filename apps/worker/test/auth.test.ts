@@ -147,6 +147,7 @@ describe('route classification', () => {
     expect(isPublicRoute('OPTIONS', '/api/posts')).toBe(true);
 
     expect(isPublicRoute('GET', '/api/auth/status')).toBe(false);
+    expect(isPublicRoute('GET', '/api')).toBe(false);
     expect(isPublicRoute('GET', '/api/posts')).toBe(false);
     expect(isPublicRoute('POST', '/api/posts')).toBe(false);
     expect(isPublicRoute('PUT', '/api/settings')).toBe(false);

@@ -27,7 +27,6 @@ export type GateTier = 'public' | 'agent' | 'session';
 const PUBLIC_ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['GET', '/health'],
   ['GET', '/'],
-  ['GET', '/api'],
   ['POST', '/api/auth/login'],
   ['GET', '/api/auth/login'],
   ['GET', '/api/auth/callback'],
