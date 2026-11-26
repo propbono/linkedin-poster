@@ -16,13 +16,11 @@ import { buildAuthorizeUrl, exchangeCode, decodeIdToken } from './oauth';
 import { runScheduler, getAuthState } from './scheduler';
 import { runAI, resolveProvider } from './ai';
 import {
-  clearLoginFailures,
   createSessionToken,
-  loginThrottleStatus,
   passwordMatches,
-  recordLoginFailure,
   resolveSessionTtlSeconds,
 } from './auth';
+import { checkLoginThrottle, clearFailedLogins, recordFailedLogin } from './loginThrottle';
 import { authGate, isAuthConfigured, isDevBypass } from './gate';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -162,14 +160,16 @@ app.get('/', (c) => c.json({ ok: true, endpoints: ['/health', '/api/auth', '/api
 
 /**
  * Operator login: `{ password }` -> stateless bearer session token.
- * Public by design, protected by the password check plus the per-IP throttle.
+ * Public by design, protected by the password check plus the per-IP throttle
+ * (`loginThrottle.ts`: per-isolate memory plus the durable D1 `login_attempts`
+ * table).
  */
 app.post('/api/auth/login', async (c) => {
   if (!isAuthConfigured(c.env)) {
     // Local dev exception: no gate, so hand the SPA a sentinel token (any
     // non-empty password) instead of locking the UI behind a login that cannot
-    // succeed. Never reachable outside `ENVIRONMENT=dev` without AUTH_SECRET.
-    if (isDevBypass(c.env)) {
+    // succeed. Requires ENVIRONMENT=dev, no AUTH_SECRET *and* a local hostname.
+    if (isDevBypass(c.env, c.req.url)) {
       const body = await c.req.json().catch(() => null);
       const password = body && typeof body === 'object' ? (body as { password?: unknown }).password : undefined;
       if (typeof password !== 'string' || password.length === 0) {
@@ -193,23 +193,36 @@ app.post('/api/auth/login', async (c) => {
   }
 
   const clientKey = c.req.header('cf-connecting-ip') ?? 'unknown';
-  const throttle = loginThrottleStatus(clientKey);
-  if (throttle.limited) {
+  // The throttle check (memory, then D1) runs before any password comparison.
+  const throttle = await checkLoginThrottle(c.env.DB, clientKey);
+  if (throttle.status === 'limited') {
     return c.json(
       { error: 'too_many_attempts', message: 'Too many failed logins. Try again later.' },
       429,
       { 'Retry-After': String(throttle.retryAfter) },
     );
   }
+  if (throttle.status === 'unavailable') {
+    // Fail closed: if the durable counter cannot be read, refuse the login rather
+    // than let an attacker defeat throttling by making D1 fail.
+    return c.json(
+      {
+        error: 'throttle_unavailable',
+        message: 'Brute-force protection is temporarily unavailable, so login is refused.',
+      },
+      503,
+      { 'Retry-After': '30' },
+    );
+  }
 
   const body = await c.req.json().catch(() => null);
   const password = body && typeof body === 'object' ? (body as { password?: unknown }).password : undefined;
   if (!(await passwordMatches(c.env, password))) {
-    recordLoginFailure(clientKey);
+    await recordFailedLogin(c.env.DB, clientKey);
     return c.json({ error: 'invalid_credentials', message: 'Invalid credentials' }, 401);
   }
 
-  clearLoginFailures(clientKey);
+  await clearFailedLogins(c.env.DB, clientKey);
   const ttl = resolveSessionTtlSeconds(c.env);
   const { token, payload } = await createSessionToken(c.env.AUTH_SECRET as string, ttl);
   return c.json({

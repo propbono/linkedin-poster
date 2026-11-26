@@ -10,11 +10,15 @@
  *
  * Fail closed: when the gate is not configured (`AUTH_SECRET` / `APP_PASSWORD`
  * missing) non-public routes error out instead of allowing access. The only
- * exception is `ENVIRONMENT=dev` with no `AUTH_SECRET`, so `pnpm dev` keeps
- * working without secrets. The bypass keys on `AUTH_SECRET` alone, so a config
- * with `AUTH_SECRET` set but `APP_PASSWORD` missing still fails closed; only a
- * missing `AUTH_SECRET` in dev opens the gate. Any other value of `ENVIRONMENT`
- * (including unset) is treated as production.
+ * exception is a **local-only dev bypass**, which requires *all three* of
+ * `ENVIRONMENT=dev`, `AUTH_SECRET` unset **and** a local request hostname
+ * (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) — so `pnpm dev` works
+ * without secrets while a deployed worker can never open itself up, not even if
+ * `ENVIRONMENT=dev` ships to production by accident (it does: `wrangler.toml`
+ * sets it). The bypass keys on `AUTH_SECRET` alone, so a config with
+ * `AUTH_SECRET` set but `APP_PASSWORD` missing still fails closed; only a
+ * missing `AUTH_SECRET` in dev on a local host opens the gate. Any other value
+ * of `ENVIRONMENT` (including unset) is treated as production.
  */
 
 import type { Context, Next } from 'hono';
@@ -57,9 +61,34 @@ export function isAuthConfigured(env: Env): boolean {
   return Boolean(env.APP_PASSWORD && env.AUTH_SECRET);
 }
 
-/** The documented local-dev exception: no gate when `AUTH_SECRET` is unset. */
-export function isDevBypass(env: Env): boolean {
-  return env.ENVIRONMENT === 'dev' && !env.AUTH_SECRET;
+/**
+ * Hostnames that mean "the request came from this machine". `URL` renders the
+ * IPv6 loopback as `[::1]`; the bare form is accepted for direct callers.
+ */
+const LOCAL_HOSTNAMES: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/** True for `localhost`, `*.localhost`, `127.0.0.1` and `::1`. */
+export function isLocalHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return LOCAL_HOSTNAMES.has(host) || host.endsWith('.localhost');
+}
+
+/**
+ * The documented local-dev exception: `ENVIRONMENT=dev` **and** no `AUTH_SECRET`
+ * **and** a local request hostname. All three must hold, so a deployed worker
+ * whose `ENVIRONMENT` is still `dev` (the committed `wrangler.toml` value) fails
+ * closed for every public hostname instead of opening the gate.
+ */
+export function isDevBypass(env: Env, requestUrl: string | URL): boolean {
+  if (env.ENVIRONMENT !== 'dev') return false;
+  if (env.AUTH_SECRET) return false;
+  let hostname: string;
+  try {
+    hostname = typeof requestUrl === 'string' ? new URL(requestUrl).hostname : requestUrl.hostname;
+  } catch {
+    return false;
+  }
+  return isLocalHostname(hostname);
 }
 
 /** Classify a request so tests can assert the policy directly. */
@@ -80,6 +109,7 @@ export async function authGate(c: Context<{ Bindings: Env }>, next: Next): Promi
   const env = c.env;
   const method = c.req.method;
   const path = c.req.path;
+  const bypass = () => isDevBypass(env, c.req.url);
 
   if (isPublicRoute(method, path)) return next();
 
@@ -92,12 +122,12 @@ export async function authGate(c: Context<{ Bindings: Env }>, next: Next): Promi
       return next();
     }
     // No AGENT_TOKEN configured: reject rather than leave the agent route open.
-    if (isDevBypass(env)) return next();
+    if (bypass()) return next();
     return unauthorized(c);
   }
 
   if (!isAuthConfigured(env)) {
-    if (isDevBypass(env)) return next();
+    if (bypass()) return next();
     return c.json(
       {
         error: 'auth_not_configured',

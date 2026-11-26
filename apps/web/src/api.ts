@@ -58,7 +58,7 @@ export interface LoginResponse {
   /** `null` in the local-dev bypass (no gate configured). */
   expires_at: string | null;
   expires_in: number;
-  /** True when the worker runs with the gate off (`ENVIRONMENT=dev`, no AUTH_SECRET). */
+  /** True when the worker runs with the gate off (dev + no AUTH_SECRET + local host). */
   dev_bypass?: boolean;
 }
 

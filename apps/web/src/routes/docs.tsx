@@ -435,7 +435,10 @@ export function Docs() {
         <P>
           Exchange the operator password (<code>APP_PASSWORD</code>) for a stateless session token.
           Public, throttled after 5 failed attempts per IP per 15 minutes (<code>429</code> +{' '}
-          <code>Retry-After</code>).
+          <code>Retry-After</code>, checked before the password comparison). The counter is durable
+          in D1 ({' '}
+          <code>login_attempts</code>); if it cannot be read the login is refused with{' '}
+          <code>503 throttle_unavailable</code>.
         </P>
         <P>Request:</P>
         <Code>{loginReq}</Code>
@@ -599,10 +602,12 @@ export function Docs() {
         <P>
           If <code>APP_PASSWORD</code> or <code>AUTH_SECRET</code> is missing, gated routes return{' '}
           <code>503 {'{ "error": "auth_not_configured" }'}</code> instead of allowing access -
-          the only exception is <code>ENVIRONMENT=dev</code> with no <code>AUTH_SECRET</code>, which
-          keeps local <code>pnpm dev</code> open. Login failures are throttled per IP (5 per 15
-          minutes → <code>429</code> + <code>Retry-After</code>); in production also add a
-          Cloudflare WAF rate-limit rule on <code>POST /api/auth/login</code>.
+          the only exception is a local-only dev bypass: <code>ENVIRONMENT=dev</code>, no{' '}
+          <code>AUTH_SECRET</code> <em>and</em> a local request hostname (<code>localhost</code>,{' '}
+          <code>127.0.0.1</code>, <code>[::1]</code>), which keeps local <code>pnpm dev</code> open.
+          A public hostname never bypasses. Login failures are throttled per IP (5 per 15 minutes →{' '}
+          <code>429</code> + <code>Retry-After</code>, durable in D1); in production also add a
+          Cloudflare WAF rate-limiting rule on <code>POST /api/auth/login</code>.
         </P>
       </Section>
 
