@@ -25,7 +25,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 
 ```bash
 pnpm install
-pnpm dev          # render watch + wrangler dev (8787) + vite dev (5173)
+pnpm dev          # render watch + wrangler dev (8787) + vite dev (5173) — not turbo-driven
 pnpm test         # turbo run test  (render + worker + web vitest)
 pnpm typecheck    # turbo run typecheck
 pnpm build        # turbo run build (render → worker typecheck + web vite build)

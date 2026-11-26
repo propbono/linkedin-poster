@@ -24,7 +24,7 @@ relying on script order:
 |---|---|
 | `build` | `packages/render` → `dist/`, then `apps/worker` (typecheck-only) + `apps/web` (vite) |
 | `typecheck` | all 4 packages, each after `^build` of its workspace deps |
-| `test` | `render` + `worker` vitest suites, after `^build` |
+| `test` | `render` + `worker` + `web` vitest suites, after `^build` |
 | `dev` | not turbo-driven — see below |
 
 ```bash
