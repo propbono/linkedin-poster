@@ -11,8 +11,9 @@
  * Fail closed: when the gate is not configured (`AUTH_SECRET` / `APP_PASSWORD`
  * missing) non-public routes error out instead of allowing access. The only
  * exception is `ENVIRONMENT=dev` with no `AUTH_SECRET`, so `pnpm dev` keeps
- * working without secrets. A partial config (only one of the two secrets set)
- * is unsupported and still fails closed. Any other value of `ENVIRONMENT`
+ * working without secrets. The bypass keys on `AUTH_SECRET` alone, so a config
+ * with `AUTH_SECRET` set but `APP_PASSWORD` missing still fails closed; only a
+ * missing `AUTH_SECRET` in dev opens the gate. Any other value of `ENVIRONMENT`
  * (including unset) is treated as production.
  */
 

@@ -161,7 +161,8 @@ closed**. Gate implementation: `apps/worker/src/gate.ts` + `apps/worker/src/auth
 **Public (no credential):** `GET /health`, `GET /`, `POST /api/auth/login`
 (password → token), `GET /api/auth/login` (LinkedIn OAuth start),
 `GET /api/auth/callback` (OAuth callback; its `state` check is unchanged), and
-CORS preflight. **Everything else** under `/api/*` needs a session token.
+CORS preflight. **Everything else** under `/api/*` needs a credential — a
+session token, or `AGENT_TOKEN` on `/api/agent/*`.
 
 - **Session tokens** are stateless: `base64url(payload).base64url(HMAC-SHA256)`
   over `{ sub: "owner", iat, exp }`. Default TTL 30 days, override with
