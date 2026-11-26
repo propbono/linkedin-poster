@@ -312,6 +312,15 @@ describe('fail closed', () => {
     expect(empty.status).toBe(401);
   });
 
+  it('fails closed in dev when AUTH_SECRET is set but APP_PASSWORD is missing', async () => {
+    const env = makeEnv({ APP_PASSWORD: undefined, ENVIRONMENT: 'dev' });
+    expect((await call(env, '/api/stats')).status).toBe(503);
+    expect((await call(env, '/api/posts')).status).toBe(503);
+    const login = await call(env, '/api/auth/login', json({ password: 'dev' }));
+    expect(login.status).toBe(503);
+    expect(((await login.json()) as { error: string }).error).toBe('auth_not_configured');
+  });
+
   it('still enforces sessions in dev when the gate is configured', async () => {
     const env = makeEnv({ ENVIRONMENT: 'dev' });
     expect((await call(env, '/api/stats')).status).toBe(401);

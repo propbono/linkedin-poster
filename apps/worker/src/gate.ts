@@ -10,9 +10,10 @@
  *
  * Fail closed: when the gate is not configured (`AUTH_SECRET` / `APP_PASSWORD`
  * missing) non-public routes error out instead of allowing access. The only
- * exception is `ENVIRONMENT=dev`, so `pnpm dev` keeps working without secrets —
- * dev bypasses the gate entirely when `AUTH_SECRET` is unset. Any other value
- * of `ENVIRONMENT` (including unset) is treated as production.
+ * exception is `ENVIRONMENT=dev` with no `AUTH_SECRET`, so `pnpm dev` keeps
+ * working without secrets. A partial config (only one of the two secrets set)
+ * is unsupported and still fails closed. Any other value of `ENVIRONMENT`
+ * (including unset) is treated as production.
  */
 
 import type { Context, Next } from 'hono';
@@ -96,7 +97,7 @@ export async function authGate(c: Context<{ Bindings: Env }>, next: Next): Promi
   }
 
   if (!isAuthConfigured(env)) {
-    if (env.ENVIRONMENT === 'dev') return next();
+    if (isDevBypass(env)) return next();
     return c.json(
       {
         error: 'auth_not_configured',
