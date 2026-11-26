@@ -13,6 +13,51 @@ publish them automatically — with a local AI assistant to draft and edit.
 | `packages/render` | Markdown → LinkedIn plain-text renderer + shared types | TypeScript |
 | `apps/cli` | Terminal/agent CLI | Node (no deps) |
 
+## Task runner & CI
+
+Builds are orchestrated by **Turborepo** (`turbo.json`). The workspace has one
+real dependency edge — `apps/worker` and `apps/web` both import
+`@linkedin-poster/render` — so the task graph makes it explicit instead of
+relying on script order:
+
+| Task | Graph |
+|---|---|
+| `build` | `packages/render` → `dist/`, then `apps/worker` (typecheck-only) + `apps/web` (vite) |
+| `typecheck` | all 4 packages, each after `^build` of its workspace deps |
+| `test` | `render` + `worker` vitest suites, after `^build` |
+| `dev` | not turbo-driven — see below |
+
+```bash
+pnpm build            # turbo run build
+pnpm typecheck        # turbo run typecheck
+pnpm test             # turbo run test
+```
+
+Run a single package's task:
+
+```bash
+pnpm --filter @linkedin-poster/render build      # pnpm: that package only
+pnpm exec turbo run build --filter=@linkedin-poster/web   # turbo: package + deps
+```
+
+Results are cached locally in `.turbo/`, so re-running an unchanged task is
+instant (`>>> FULL TURBO`). `dev` stays a plain pnpm script on purpose: turbo
+would start `wrangler dev` / `vite dev` before `packages/render/dist` exists, so
+the script builds `packages/render` first and then runs the three watchers in
+parallel (today's behaviour, unchanged).
+
+`deploy` (`apps/worker` → `wrangler deploy`) is deliberately **not** a turbo
+task — `turbo run deploy` fails with "Could not find task", so no pipeline can
+accidentally deploy. Deploys stay manual (see below).
+
+### CI
+
+`.github/workflows/ci.yml` runs on every PR and every push to `main`:
+checkout → pnpm 10.7.1 (`pnpm/action-setup`) → Node 22 with pnpm store cache →
+`pnpm install --frozen-lockfile` → `pnpm typecheck` → `pnpm test` → `pnpm build`,
+with `.turbo` restored from `actions/cache` keyed on `pnpm-lock.yaml`. Superseded
+runs on the same ref are cancelled. No secrets, no deploy step.
+
 ## Local development
 
 Prereqs: Node 20+, pnpm 10. No Cloudflare account needed for local dev.
@@ -113,8 +158,8 @@ wrangler pages deploy dist
 ## Commands
 
 ```bash
-pnpm build       # render + typecheck worker + build web
-pnpm typecheck   # all packages
-pnpm test        # render + worker unit tests
+pnpm build       # turbo run build            (render → worker typecheck + web build)
+pnpm typecheck   # turbo run typecheck        (all packages)
+pnpm test        # turbo run test             (render + worker unit tests)
 pnpm dev         # render watch + wrangler dev + vite dev
 ```
