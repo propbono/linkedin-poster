@@ -168,7 +168,8 @@ app.post('/api/auth/login', async (c) => {
   if (!isAuthConfigured(c.env)) {
     // Local dev exception: no gate, so hand the SPA a sentinel token (any
     // non-empty password) instead of locking the UI behind a login that cannot
-    // succeed. Requires ENVIRONMENT=dev, no AUTH_SECRET *and* a local hostname.
+    // succeed. Requires the full local-only dev bypass: ENVIRONMENT=dev, no
+    // AUTH_SECRET, a local APP_URL and a local request hostname (see gate.ts).
     if (isDevBypass(c.env, c.req.url)) {
       const body = await c.req.json().catch(() => null);
       const password = body && typeof body === 'object' ? (body as { password?: unknown }).password : undefined;
