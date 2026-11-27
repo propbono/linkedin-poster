@@ -88,6 +88,20 @@ describe('local-only dev bypass', () => {
     expect((await login(env, 'anything', '198.51.100.20', 'http://localhost:8787')).status).toBe(503);
   });
 
+  it('never bypasses when APP_URL is missing (no committed localhost default)', async () => {
+    // APP_URL is not committed to wrangler.toml, so a deploy that never sets it
+    // has no local origin and cannot bypass even with a spoofed local Host.
+    const env = makeEnv({
+      ENVIRONMENT: 'dev',
+      APP_PASSWORD: undefined,
+      AUTH_SECRET: undefined,
+      AGENT_TOKEN: undefined,
+      APP_URL: undefined,
+    });
+    expect((await call(env, '/api/stats', {}, 'http://localhost:8787')).status).toBe(503);
+    expect((await login(env, 'anything', '198.51.100.21', 'http://localhost:8787')).status).toBe(503);
+  });
+
   it('never bypasses on a public host, even with ENVIRONMENT=dev and no AUTH_SECRET', async () => {
     const env = devEnv();
     for (const origin of [PUBLIC_ORIGIN, 'https://linkedin-poster.pages.dev', 'http://10.0.0.7:8787']) {
