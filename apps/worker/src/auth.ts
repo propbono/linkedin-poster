@@ -179,7 +179,7 @@ export function bearerToken(header: string | null | undefined): string | null {
  * Per-isolate brute-force limiter for `POST /api/auth/login`, keyed by
  * `cf-connecting-ip`. Cloudflare may run several isolates, so this is a
  * best-effort first layer — a WAF rate-limit rule on `/api/auth/login` is the
- * durable second layer (see README "Deploying").
+ * durable second layer (see README "Deploying to production").
  */
 export const LOGIN_MAX_FAILURES = 5;
 export const LOGIN_WINDOW_MS = 15 * 60 * 1000;

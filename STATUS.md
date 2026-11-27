@@ -25,7 +25,7 @@ Snapshot as of 2026-10-29.
 - **AI** — add `DEEPSEEK_API_KEY` to `apps/worker/.dev.vars` (or run Ollama)
 - **Login (before any public deploy)** — set `APP_PASSWORD`, `AUTH_SECRET` and
   `AGENT_TOKEN` Worker secrets and `ENVIRONMENT = "production"`; a WAF rate-limit
-  rule on `POST /api/auth/login` is recommended (see README "Deploying")
+  rule on `POST /api/auth/login` is recommended (see README "Deploying to production")
 
 ## Still pending (future features)
 
