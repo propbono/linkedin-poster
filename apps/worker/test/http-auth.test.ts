@@ -300,7 +300,13 @@ describe('fail closed', () => {
   });
 
   it('keeps local dev working without secrets (local host only)', async () => {
-    const env = makeEnv({ APP_PASSWORD: undefined, AUTH_SECRET: undefined, AGENT_TOKEN: undefined, ENVIRONMENT: 'dev' });
+    const env = makeEnv({
+      APP_PASSWORD: undefined,
+      AUTH_SECRET: undefined,
+      AGENT_TOKEN: undefined,
+      ENVIRONMENT: 'dev',
+      APP_URL: 'http://localhost:5173',
+    });
     const local = 'http://localhost:8787';
     expect((await call(env, '/api/stats', {}, local)).status).toBe(200);
     expect((await call(env, '/api/posts', {}, local)).status).toBe(200);

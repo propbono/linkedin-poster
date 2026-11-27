@@ -15,7 +15,15 @@ import {
   recordMemoryFailure,
   resetLoginThrottle,
 } from '../src/loginThrottle';
-import { isPublicRoute, isAgentRoute, gateTier, isAuthConfigured, isDevBypass, isLocalHostname } from '../src/gate';
+import {
+  isPublicRoute,
+  isAgentRoute,
+  gateTier,
+  isAuthConfigured,
+  isDevBypass,
+  isLocalHostname,
+  isLocalAppUrl,
+} from '../src/gate';
 import { makeEnv } from './helpers';
 
 describe('password check', () => {
@@ -174,13 +182,39 @@ describe('route classification', () => {
     expect(isAuthConfigured(makeEnv({ AUTH_SECRET: undefined }))).toBe(false);
     expect(isAuthConfigured(makeEnv({ APP_PASSWORD: undefined }))).toBe(false);
 
-    const devEnv = makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: 'dev' });
+    const devEnv = makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: 'dev', APP_URL: 'http://localhost:5173' });
     expect(isDevBypass(devEnv, 'http://localhost:8787/api/posts')).toBe(true);
     expect(isDevBypass(devEnv, 'https://linkedin-poster.pages.dev/api/posts')).toBe(false);
-    expect(isDevBypass(makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: 'production' }), 'http://localhost:8787/api/posts')).toBe(false);
-    expect(isDevBypass(makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: undefined }), 'http://localhost:8787/api/posts')).toBe(false);
+    // A public APP_URL is authoritative: a spoofed local Host header cannot bypass.
+    expect(
+      isDevBypass(
+        makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: 'dev', APP_URL: 'https://linkedin-poster.pages.dev' }),
+        'http://localhost:8787/api/posts',
+      ),
+    ).toBe(false);
+    expect(
+      isDevBypass(
+        makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: 'production', APP_URL: 'http://localhost:5173' }),
+        'http://localhost:8787/api/posts',
+      ),
+    ).toBe(false);
+    expect(
+      isDevBypass(
+        makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: undefined, APP_URL: 'http://localhost:5173' }),
+        'http://localhost:8787/api/posts',
+      ),
+    ).toBe(false);
     // AUTH_SECRET set on any host: never a bypass.
-    expect(isDevBypass(makeEnv({ ENVIRONMENT: 'dev' }), 'http://localhost:8787/api/posts')).toBe(false);
+    expect(isDevBypass(makeEnv({ ENVIRONMENT: 'dev', APP_URL: 'http://localhost:5173' }), 'http://localhost:8787/api/posts')).toBe(false);
+  });
+
+  it('recognises a local APP_URL origin as the authoritative signal', () => {
+    expect(isLocalAppUrl(makeEnv({ APP_URL: 'http://localhost:5173' }))).toBe(true);
+    expect(isLocalAppUrl(makeEnv({ APP_URL: 'http://127.0.0.1:5173' }))).toBe(true);
+    expect(isLocalAppUrl(makeEnv({ APP_URL: 'http://[::1]:5173' }))).toBe(true);
+    expect(isLocalAppUrl(makeEnv({ APP_URL: 'http://app.localhost:5173' }))).toBe(true);
+    expect(isLocalAppUrl(makeEnv({ APP_URL: 'https://linkedin-poster.pages.dev' }))).toBe(false);
+    expect(isLocalAppUrl(makeEnv({ APP_URL: '' }))).toBe(false);
   });
 
   it('recognises exactly the local hostnames', () => {

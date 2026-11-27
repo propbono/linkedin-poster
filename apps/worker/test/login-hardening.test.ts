@@ -55,9 +55,15 @@ beforeEach(() => {
 });
 
 describe('local-only dev bypass', () => {
-  /** `pnpm dev` config: dev environment, no secrets at all. */
+  /** `pnpm dev` config: dev environment, no secrets at all, local APP_URL. */
   const devEnv = () =>
-    makeEnv({ ENVIRONMENT: 'dev', APP_PASSWORD: undefined, AUTH_SECRET: undefined, AGENT_TOKEN: undefined });
+    makeEnv({
+      ENVIRONMENT: 'dev',
+      APP_PASSWORD: undefined,
+      AUTH_SECRET: undefined,
+      AGENT_TOKEN: undefined,
+      APP_URL: 'http://localhost:5173',
+    });
 
   it('bypasses the gate on local hostnames', async () => {
     const env = devEnv();
@@ -66,6 +72,20 @@ describe('local-only dev bypass', () => {
       expect((await call(env, '/api/posts', {}, origin)).status, origin).toBe(200);
       expect((await call(env, '/api/agent/posts', { method: 'POST', body: '{}' }, origin)).status, origin).toBe(400);
     }
+  });
+
+  it('never bypasses on a spoofed local Host header when APP_URL is public', async () => {
+    // APP_URL is the worker's own config, so a client-supplied `Host: localhost`
+    // cannot open the gate even in dev with no AUTH_SECRET.
+    const env = makeEnv({
+      ENVIRONMENT: 'dev',
+      APP_PASSWORD: undefined,
+      AUTH_SECRET: undefined,
+      AGENT_TOKEN: undefined,
+      APP_URL: PUBLIC_ORIGIN,
+    });
+    expect((await call(env, '/api/stats', {}, 'http://localhost:8787')).status).toBe(503);
+    expect((await login(env, 'anything', '198.51.100.20', 'http://localhost:8787')).status).toBe(503);
   });
 
   it('never bypasses on a public host, even with ENVIRONMENT=dev and no AUTH_SECRET', async () => {

@@ -71,11 +71,11 @@ pnpm dev
 - Worker: http://localhost:8787 (API, `/health`)
 - Web:   http://localhost:5173 (proxies `/api` and `/health` to the worker)
 
-Local dev runs with the auth gate **off** only on a local hostname, while
-`ENVIRONMENT=dev` and no `AUTH_SECRET` is set in `.dev.vars`: the login screen
-accepts any non-empty password and hands the SPA a `dev-bypass` token. To
-exercise real login locally, set both `APP_PASSWORD` and `AUTH_SECRET` (see
-“Authentication & access control”).
+Local dev runs with the auth gate **off** only when `APP_URL` and the request
+host are both local while `ENVIRONMENT=dev` and no `AUTH_SECRET` is set in
+`.dev.vars`: the login screen accepts any non-empty password and hands the SPA a
+`dev-bypass` token. To exercise real login locally, set both `APP_PASSWORD` and
+`AUTH_SECRET` (see “Authentication & access control”).
 
 The worker also exposes a dev-only manual scheduler trigger at
 `POST http://localhost:8787/api/debug/run-scheduler` (instead of waiting for
@@ -191,14 +191,17 @@ session token, or `AGENT_TOKEN` on `/api/agent/*`.
   Arbitrary origins are never reflected.
 - **Fail closed:** when `APP_PASSWORD` or `AUTH_SECRET` is missing, gated routes
   answer `503 { "error": "auth_not_configured" }` and password login is refused.
-  **Dev exception (local-only, three conditions):** the gate is off only when
-  `ENVIRONMENT=dev` **and** `AUTH_SECRET` is unset **and** the request hostname is
-  local (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`), so `pnpm dev` works
-  without secrets. A public hostname never bypasses, no matter what `ENVIRONMENT`
-  says — the committed `wrangler.toml` ships `ENVIRONMENT = "dev"`, so this is
-  what keeps a deploy that forgot `AUTH_SECRET` closed. Anything other than
-  `ENVIRONMENT=dev` (including unset) is treated as production. Set both secrets,
-  or neither.
+  **Dev exception (local-only, four conditions):** the gate is off only when
+  `ENVIRONMENT=dev` **and** `AUTH_SECRET` is unset **and** `APP_URL` is a local
+  origin **and** the request hostname is local (`localhost`, `*.localhost`,
+  `127.0.0.1`, `[::1]`), so `pnpm dev` works without secrets. A public hostname
+  never bypasses, no matter what `ENVIRONMENT` says — the committed
+  `wrangler.toml` ships `ENVIRONMENT = "dev"`, so the local `APP_URL` check is
+  what keeps a deploy that forgot `AUTH_SECRET` closed even if a request's
+  `Host` header is spoofed to `localhost` (the request hostname is
+  client-supplied; `APP_URL` is the worker's own config). Anything other than
+  `ENVIRONMENT=dev` (including unset) is treated as production. Set both
+  secrets, or neither.
 - The web app keeps the session token in `localStorage`, sends it as
   `Authorization: Bearer`, and clears it on any 401 or on **Sign out**.
   `APP_PASSWORD` and `AUTH_SECRET` are never shipped to the browser.

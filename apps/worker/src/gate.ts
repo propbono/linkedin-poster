@@ -10,15 +10,18 @@
  *
  * Fail closed: when the gate is not configured (`AUTH_SECRET` / `APP_PASSWORD`
  * missing) non-public routes error out instead of allowing access. The only
- * exception is a **local-only dev bypass**, which requires *all three* of
- * `ENVIRONMENT=dev`, `AUTH_SECRET` unset **and** a local request hostname
- * (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) — so `pnpm dev` works
- * without secrets while a deployed worker can never open itself up, not even if
- * `ENVIRONMENT=dev` ships to production by accident (it does: `wrangler.toml`
- * sets it). The bypass keys on `AUTH_SECRET` alone, so a config with
- * `AUTH_SECRET` set but `APP_PASSWORD` missing still fails closed; only a
- * missing `AUTH_SECRET` in dev on a local host opens the gate. Any other value
- * of `ENVIRONMENT` (including unset) is treated as production.
+ * exception is a **local-only dev bypass**, which requires *all four* of
+ * `ENVIRONMENT=dev`, `AUTH_SECRET` unset, a local `APP_URL` origin **and** a
+ * local request hostname (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) —
+ * so `pnpm dev` works without secrets while a deployed worker can never open
+ * itself up, not even if `ENVIRONMENT=dev` ships to production by accident (it
+ * does: `wrangler.toml` sets it). The local `APP_URL` check is the
+ * non-client-forgeable signal: the request hostname comes from the
+ * client-supplied `Host` header and can be spoofed, whereas `APP_URL` is the
+ * worker's own config. The bypass still keys on `AUTH_SECRET` alone, so a
+ * config with `AUTH_SECRET` set but `APP_PASSWORD` missing fails closed; only
+ * a missing `AUTH_SECRET` in dev on a local host opens the gate. Any other
+ * value of `ENVIRONMENT` (including unset) is treated as production.
  */
 
 import type { Context, Next } from 'hono';
@@ -73,15 +76,30 @@ export function isLocalHostname(hostname: string): boolean {
   return LOCAL_HOSTNAMES.has(host) || host.endsWith('.localhost');
 }
 
+/** True when the worker's own `APP_URL` origin is local (not client-supplied). */
+export function isLocalAppUrl(env: Env): boolean {
+  if (!env.APP_URL) return false;
+  let hostname: string;
+  try {
+    hostname = new URL(env.APP_URL).hostname;
+  } catch {
+    return false;
+  }
+  return isLocalHostname(hostname);
+}
+
 /**
  * The documented local-dev exception: `ENVIRONMENT=dev` **and** no `AUTH_SECRET`
- * **and** a local request hostname. All three must hold, so a deployed worker
- * whose `ENVIRONMENT` is still `dev` (the committed `wrangler.toml` value) fails
- * closed for every public hostname instead of opening the gate.
+ * **and** a local `APP_URL` origin **and** a local request hostname. All four
+ * must hold, so a deployed worker whose `ENVIRONMENT` is still `dev` (the
+ * committed `wrangler.toml` value) fails closed for every public hostname
+ * instead of opening the gate. `APP_URL` is the authoritative check because the
+ * request hostname is client-forgeable (a spoofed `Host` header).
  */
 export function isDevBypass(env: Env, requestUrl: string | URL): boolean {
   if (env.ENVIRONMENT !== 'dev') return false;
   if (env.AUTH_SECRET) return false;
+  if (!isLocalAppUrl(env)) return false;
   let hostname: string;
   try {
     hostname = typeof requestUrl === 'string' ? new URL(requestUrl).hostname : requestUrl.hostname;

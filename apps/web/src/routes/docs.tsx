@@ -603,9 +603,10 @@ export function Docs() {
           If <code>APP_PASSWORD</code> or <code>AUTH_SECRET</code> is missing, gated routes return{' '}
           <code>503 {'{ "error": "auth_not_configured" }'}</code> instead of allowing access -
           the only exception is a local-only dev bypass: <code>ENVIRONMENT=dev</code>, no{' '}
-          <code>AUTH_SECRET</code> <em>and</em> a local request hostname (<code>localhost</code>,{' '}
-          <code>127.0.0.1</code>, <code>[::1]</code>), which keeps local <code>pnpm dev</code> open.
-          A public hostname never bypasses. Login failures are throttled per IP (5 per 15 minutes →{' '}
+          <code>AUTH_SECRET</code>, a local <code>APP_URL</code> origin <em>and</em> a local request{' '}
+          hostname (<code>localhost</code>, <code>127.0.0.1</code>, <code>[::1]</code>), which keeps{' '}
+          local <code>pnpm dev</code> open. A public hostname never bypasses. Login failures are
+          throttled per IP (5 per 15 minutes →{' '}
           <code>429</code> + <code>Retry-After</code>, durable in D1); in production also add a
           Cloudflare WAF rate-limiting rule on <code>POST /api/auth/login</code>.
         </P>
