@@ -244,17 +244,34 @@ Local dev is the v1 deliverable; this is the runbook for going live once.
 Worker config lives in `apps/worker/wrangler.toml`, Pages config in
 `apps/web/wrangler.toml`.
 
+### Prerequisites
+
+- Node 20+, pnpm 10, and `pnpm install` run once from the repo root.
+- A Cloudflare account. The free plan is enough for one operator: 100k Worker
+  requests/day, D1 within the free tier, and cron triggers included.
+- A LinkedIn app with the **Share on LinkedIn** product (`w_member_social`) —
+  see [LinkedIn setup](#linkedin-setup-once-before-real-posting).
+- `wrangler` is a dev dependency of both `apps/worker` and `apps/web`, so every
+  command below is run as `pnpm exec wrangler …` from that app's directory — no
+  global install, no version drift between the two deploys.
+
 ### Where each value lives
 
 | Location | Values |
 |---|---|
 | `apps/worker/wrangler.toml` `[vars]` — committed, non-secret | `LINKEDIN_REDIRECT_URI`, `DEFAULT_DAILY_CAP`, `ENVIRONMENT`, optional `SESSION_TTL_SECONDS` |
-| Worker secrets — `wrangler secret put` in production, `apps/worker/.dev.vars` locally | the seven names below |
+| Worker secrets — `pnpm exec wrangler secret put` in production, `apps/worker/.dev.vars` locally | the eight names below |
 | `.dev.vars` only (local dev) | `APP_URL` (local origin) |
 
 `APP_URL` is intentionally absent from the committed `wrangler.toml` so a deploy
-can never inherit a local origin; set it to the deployed Pages origin (a Worker
-variable/secret) before going live.
+can never inherit a local origin; set it to the deployed Pages origin in
+production. Do **not** add it back to `[vars]`: a `[vars]` entry always wins over
+a secret of the same name on deploy, and the whole point is that a deploy without
+a local origin can never trigger the dev bypass.
+
+`LINKEDIN_REDIRECT_URI` is the opposite case: it is a committed `[vars]` entry,
+so a same-named secret would be overwritten by it. Edit the file for it, and use
+secrets only for the names below.
 
 | Secret | Purpose | Used by |
 |---|---|---|
@@ -265,13 +282,16 @@ variable/secret) before going live.
 | `LINKEDIN_CLIENT_SECRET` | LinkedIn OAuth app secret | code exchange |
 | `TOKEN_ENCRYPTION_KEY` | AES-GCM key encrypting the 60-day LinkedIn access token at rest in D1 | `apps/worker/src/crypto.ts` |
 | `DEEPSEEK_API_KEY` | cloud AI provider key | `/api/ai` drafting |
+| `APP_URL` | Pages origin — CORS allowlist entry + post-OAuth redirect target | worker |
+
+That is eight secrets; the numbered steps below set all of them.
 
 ### Steps
 
 1. **Log in to Cloudflare.**
 
    ```bash
-   wrangler login
+   pnpm exec wrangler login
    ```
 
 2. **Create the D1 database** and paste the returned `database_id` into
@@ -280,14 +300,15 @@ variable/secret) before going live.
 
    ```bash
    cd apps/worker
-   wrangler d1 create linkedin-poster-db
-   wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001 + 0002)
+   pnpm exec wrangler d1 create linkedin-poster-db
+   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001 + 0002)
    ```
 
    The worker also creates its tables on first request (`Repo.init()` /
    `SCHEMA_STATEMENTS` in `apps/worker/src/db.ts`), but applying migrations
    keeps `wrangler d1 migrations list` honest (the login throttle table is
-   `0002_login_attempts`).
+   `0002_login_attempts`). Migrations are never applied by a build or by
+   `wrangler deploy` — only by this command (or by that runtime fallback).
 
 3. **Deploy the web app first** so you learn its Pages URL — the worker cannot
    be configured without it.
@@ -297,7 +318,7 @@ variable/secret) before going live.
    VITE_API_URL=https://linkedin-poster-worker.<account>.workers.dev \
      pnpm exec turbo run build --filter=@linkedin-poster/web --force
    cd apps/web
-   wrangler pages deploy dist    # first run creates the project; note the printed *.pages.dev URL
+   pnpm exec wrangler pages deploy dist    # first run creates the project; note the printed *.pages.dev URL
    ```
 
    `VITE_API_URL` is baked into the bundle at build time. `--force` is not
@@ -305,7 +326,15 @@ variable/secret) before going live.
    ignores it and a cached build would ship the previous URL. The worker URL is
    the worker name from `apps/worker/wrangler.toml` (`linkedin-poster-worker`)
    plus your `workers.dev` subdomain, so you can predict it; if it turns out
-   different, re-run step 3 after step 6 (one extra `wrangler pages deploy`).
+   different, re-run step 3 after step 6 (one extra `pages deploy`).
+
+   `apps/web/public/_redirects` (`/* /index.html 200`) ships in `dist` and gives
+   Pages the SPA fallback it does not have built in. Keep it: without it every
+   deep link and refresh 404s, and the LinkedIn connect flow breaks, because the
+   OAuth callback lands on `/auth/success` (or `/auth/error`) by full page
+   navigation. If you ever connect the Pages project to Git instead of deploying
+   a prebuilt `dist`, set `VITE_API_URL` as a build-time environment variable in
+   the Pages project — a Git build ignores your shell.
 
 4. **Point the worker at both URLs.** `LINKEDIN_REDIRECT_URI` in
    `apps/worker/wrangler.toml` `[vars]`, and `APP_URL` as a Worker secret — it
@@ -317,7 +346,8 @@ variable/secret) before going live.
    ```
 
    ```bash
-   wrangler secret put APP_URL   # https://linkedin-poster-web.pages.dev (also the CORS allowlist)
+   cd apps/worker
+   pnpm exec wrangler secret put APP_URL   # https://linkedin-poster-web.pages.dev (also the CORS allowlist)
    ```
 
    Leave `DEFAULT_DAILY_CAP = "5"` unless you want a different daily limit.
@@ -326,30 +356,35 @@ variable/secret) before going live.
    requires a local `APP_URL` and a local request hostname, so it cannot fire
    on a public hostname even if this step is forgotten.
 
-5. **Set the seven secrets** (each command reads the value from stdin):
+5. **Set the seven remaining secrets** (each command reads the value from
+   stdin):
 
    ```bash
    cd apps/worker
-   openssl rand -base64 48 | wrangler secret put APP_PASSWORD
-   openssl rand -base64 48 | wrangler secret put AUTH_SECRET
-   openssl rand -base64 48 | wrangler secret put AGENT_TOKEN
-   openssl rand -base64 32 | wrangler secret put TOKEN_ENCRYPTION_KEY
-   wrangler secret put LINKEDIN_CLIENT_ID     # LinkedIn Developer Portal → Auth
-   wrangler secret put LINKEDIN_CLIENT_SECRET
-   wrangler secret put DEEPSEEK_API_KEY       # https://platform.deepseek.com
+   openssl rand -base64 48 | pnpm exec wrangler secret put APP_PASSWORD
+   openssl rand -base64 48 | pnpm exec wrangler secret put AUTH_SECRET
+   openssl rand -base64 48 | pnpm exec wrangler secret put AGENT_TOKEN
+   openssl rand -base64 32 | pnpm exec wrangler secret put TOKEN_ENCRYPTION_KEY
+   pnpm exec wrangler secret put LINKEDIN_CLIENT_ID     # LinkedIn Developer Portal → Auth
+   pnpm exec wrangler secret put LINKEDIN_CLIENT_SECRET
+   pnpm exec wrangler secret put DEEPSEEK_API_KEY       # https://platform.deepseek.com
    ```
 
-   Keep the generated `APP_PASSWORD`, `AGENT_TOKEN` and `TOKEN_ENCRYPTION_KEY`
-   in a password manager — they are not retrievable from Cloudflare afterwards.
+   If the worker has never been deployed, wrangler asks whether to create a
+   draft worker of that name first — answer yes; step 6 replaces it. Keep the
+   generated `APP_PASSWORD`, `AGENT_TOKEN` and `TOKEN_ENCRYPTION_KEY` in a
+   password manager — they are not retrievable from Cloudflare afterwards.
 
 6. **Deploy the worker.**
 
    ```bash
    cd apps/worker
-   wrangler deploy            # also installs the */15 cron trigger
+   pnpm exec wrangler deploy            # also installs the */15 cron trigger
    ```
 
    `deploy` is intentionally not a turbo task, so this is always manual.
+   Everything gated answers `503 auth_not_configured` until the secrets from
+   steps 4–5 are in place — that is the fail-closed default, not a bug.
 
 7. **Register the redirect URI** in the LinkedIn Developer Portal (your app →
    **Auth**), exactly as it appears in `LINKEDIN_REDIRECT_URI` — scheme, host
@@ -363,19 +398,117 @@ variable/secret) before going live.
 ### Verify the deploy
 
 ```bash
+W=https://linkedin-poster-worker.<account>.workers.dev
+
 # 1. Liveness: expect 200 and a JSON body
-curl -i https://linkedin-poster-worker.<account>.workers.dev/health
+curl -i $W/health
 
 # 2. The auth gate is on: expect 401 {"error":"unauthorized"} with no credential
-curl -i https://linkedin-poster-worker.<account>.workers.dev/api/posts
+curl -i $W/api/posts
 
-# A 503 {"error":"auth_not_configured"} instead means APP_PASSWORD or
-# AUTH_SECRET never made it to the worker — fix step 5, not the gate.
+# 3. Secrets arrived: expect all eight names (no values are printed)
+cd apps/worker && pnpm exec wrangler secret list
+
+# 4. Schema is applied: both migrations show as applied
+pnpm exec wrangler d1 migrations list linkedin-poster-db --remote
+
+# 5. The agent namespace works with AGENT_TOKEN (export it first: AGENT_TOKEN=…)
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" $W/api/agent/posts
+
+# 6. Log in from the shell (proves APP_PASSWORD + AUTH_SECRET are wired)
+curl -s -X POST $W/api/auth/login -H 'Content-Type: application/json' \
+  -d "{\"password\":\"$APP_PASSWORD\"}" | head -c 120
+
+# 7. Live logs while you click around the UI
+pnpm exec wrangler tail
 ```
 
-For **cron publishing**, schedule one post from the UI for the next
-quarter-hour and confirm it flips to `POSTED` on the next `*/15` tick. (`POST
-/api/debug/run-scheduler` is the fast path in local dev only.)
+A `503 {"error":"auth_not_configured"}` in (2) means `APP_PASSWORD` or
+`AUTH_SECRET` never made it to the worker — fix step 5, not the gate. A
+`503 {"error":"throttle_unavailable"}` in (6) means D1 is unreachable, so the
+login throttle cannot record failures and login is refused on purpose.
+
+The login throttle table should also exist (it is created by migration `0002`
+and, failing that, on the first login attempt):
+
+```bash
+cd apps/worker
+pnpm exec wrangler d1 execute linkedin-poster-db --remote --command \
+  "SELECT count(*) AS failures FROM login_attempts"
+```
+
+In the browser: hard-refresh a deep link such as `/docs` (SPA fallback), then
+schedule one post for the next quarter-hour from the UI and confirm it flips to
+`POSTED` on the next `*/15` tick. (`POST /api/debug/run-scheduler` is the fast
+path in local dev only.)
+
+### Hardening checklist before you share the URL
+
+- Add the Cloudflare **WAF rate-limiting rule** on `POST /api/auth/login` —
+  see [Rate-limiting rule on the login endpoint](#rate-limiting-rule-on-the-login-endpoint-operator-step).
+  It is the layer that does not depend on the Worker's state at all.
+- Confirm `ENVIRONMENT = "production"` and `APP_URL` are set (steps 4–5), and
+  that `pnpm dev` still works locally with your `.dev.vars`.
+- Keep `APP_PASSWORD`, `AUTH_SECRET`, `AGENT_TOKEN` and `TOKEN_ENCRYPTION_KEY`
+  in a password manager and note that rotating them has consequences (see
+  **Warnings** below).
+
+### Updating an existing deployment
+
+```bash
+# from the repo root
+pnpm install                                                  # if dependencies changed
+cd apps/worker
+pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # forward-only schema
+pnpm exec wrangler deploy                                     # worker first
+
+# back at the repo root: rebuild the SPA against the worker URL
+cd ../..
+VITE_API_URL=https://linkedin-poster-worker.<account>.workers.dev \
+  pnpm exec turbo run build --filter=@linkedin-poster/web --force
+cd apps/web
+pnpm exec wrangler pages deploy dist                          # then the SPA
+```
+
+Deploy the worker before the web app: the new API is additive for the old UI for
+a few seconds, whereas a new UI calling endpoints that do not exist yet would
+show errors. Never re-run `wrangler d1 create` and never edit `database_id` for an
+existing database — that is how you lose the posts.
+
+### Rolling back
+
+- **Worker:** `pnpm exec wrangler deployments list` (from `apps/worker`) to see
+  versions, then `pnpm exec wrangler rollback [<version-id>]`.
+- **Pages:** dashboard → Workers & Pages → `linkedin-poster-web` →
+  **Deployments** → pick the previous deployment → **Rollback**.
+- **D1:** schema changes are forward-only. `0002_login_attempts` is additive
+  (`CREATE TABLE IF NOT EXISTS`), so an older worker still runs against it; a
+  future destructive change needs its own migration and a data backup
+  (`wrangler d1 export`).
+
+### Optional: custom domains
+
+- Add the domain to the Pages project, then re-set `APP_URL` to that exact
+  origin (scheme + host, no path, no trailing slash) and redeploy nothing — the
+  worker reads it per request. CORS allows only the `APP_URL` origin, so `www.`
+  and apex are different projects as far as the SPA is concerned.
+- If you put a custom domain in front of the **worker**, update
+  `LINKEDIN_REDIRECT_URI` (committed `[vars]`) and the LinkedIn redirect URI to
+  the new host, and rebuild the web app with the new `VITE_API_URL`.
+
+### Using the CLI against production
+
+```bash
+LINKEDIN_POSTER_BASE=https://linkedin-poster-worker.<account>.workers.dev \
+  LINKEDIN_POSTER_PASSWORD="$APP_PASSWORD" \
+  node apps/cli/linkedin-posts.mjs status
+
+AGENT_TOKEN="$AGENT_TOKEN" LINKEDIN_POSTER_BASE=https://linkedin-poster-worker.<account>.workers.dev \
+  node apps/cli/linkedin-posts.mjs add posts.md --at "2026-12-01T09:00:00Z"
+```
+
+`--base` takes precedence over `LINKEDIN_POSTER_BASE`; `LINKEDIN_POSTER_TOKEN`
+accepts an existing session token instead of the password.
 
 ### Warnings
 
@@ -392,16 +525,14 @@ quarter-hour and confirm it flips to `POSTED` on the next `*/15` tick. (`POST
 - **`APP_URL` must be the Pages origin exactly** — scheme + host, no trailing
   slash, no path. It is both the CORS allowlist entry and the post-OAuth
   redirect target, so a mismatch breaks the SPA with opaque CORS errors.
+- **LinkedIn access tokens last 60 days and do not silently refresh.** The app
+  shows a "Reconnect LinkedIn" banner near expiry; reconnect from the UI (the
+  D1-backed token is re-encrypted, `TOKEN_ENCRYPTION_KEY` stays the same).
 
 Local dev mirrors the same names: copy `apps/worker/.dev.vars.example` to
 `apps/worker/.dev.vars` (gitignored) and fill in what you need. The dev bypass
 that skips login only applies when `APP_URL` (set in `.dev.vars`) and the
 request host are both local, with `ENVIRONMENT=dev` and no `AUTH_SECRET`.
-
-Before exposing the login form to the internet, also add a Cloudflare **WAF
-rate-limiting rule** on `POST /api/auth/login` (see *Rate-limiting rule on the
-login endpoint* above). The in-worker throttle is durable via D1 but the edge
-rule is the layer that does not depend on the Worker at all.
 
 ## Commands
 
