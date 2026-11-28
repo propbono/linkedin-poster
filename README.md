@@ -137,10 +137,10 @@ preview is byte-for-byte what LinkedIn receives.
 
 ## Configuration & secrets
 
-| Where | Values |
-|---|---|
-| `apps/worker/wrangler.toml` `[vars]` | `APP_URL`, `LINKEDIN_REDIRECT_URI`, `DEFAULT_DAILY_CAP`, `ENVIRONMENT`, `SESSION_TTL_SECONDS` (optional) |
-| Worker secrets (`.dev.vars` locally, `wrangler secret put` in prod) | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`, `TOKEN_ENCRYPTION_KEY`, `DEEPSEEK_API_KEY`, **`APP_PASSWORD`**, **`AUTH_SECRET`**, `AGENT_TOKEN` |
+Two homes: non-secret `[vars]` in `apps/worker/wrangler.toml`, and Worker
+secrets. The full name/purpose/consumer matrix is in
+[Deploying to production](#deploying-to-production), which is the single
+source of truth for both.
 
 **Token storage note:** Cloudflare Worker secrets cannot be written at runtime,
 so the 60-day LinkedIn access token (which changes on every re-auth) is stored
@@ -202,39 +202,154 @@ session token, or `AGENT_TOKEN` on `/api/agent/*`.
 Access tokens last **60 days** and do not silently refresh for self-serve apps,
 so the app shows a "Reconnect LinkedIn" banner when expiry is near.
 
-## Deploying (follow-up)
+## Deploying to production
 
-Local dev is the v1 deliverable. To go live later:
+Local dev is the v1 deliverable; this is the runbook for going live once.
+Worker config lives in `apps/worker/wrangler.toml`, Pages config in
+`apps/web/wrangler.toml`.
+
+### Where each value lives
+
+| Location | Values |
+|---|---|
+| `apps/worker/wrangler.toml` `[vars]` — committed, non-secret | `APP_URL`, `LINKEDIN_REDIRECT_URI`, `DEFAULT_DAILY_CAP`, `ENVIRONMENT`, optional `SESSION_TTL_SECONDS` |
+| Worker secrets — `wrangler secret put` in production, `apps/worker/.dev.vars` locally | the seven names below |
+
+| Secret | Purpose | Used by |
+|---|---|---|
+| `APP_PASSWORD` | operator password checked by `POST /api/auth/login` | browser operator |
+| `AUTH_SECRET` | HMAC key that signs and verifies session tokens | worker (`apps/worker/src/auth.ts`) |
+| `AGENT_TOKEN` | bearer token accepted on `/api/agent/*` only | CLI / external agents |
+| `LINKEDIN_CLIENT_ID` | LinkedIn OAuth app id | OAuth authorize + code exchange |
+| `LINKEDIN_CLIENT_SECRET` | LinkedIn OAuth app secret | code exchange |
+| `TOKEN_ENCRYPTION_KEY` | AES-GCM key encrypting the 60-day LinkedIn access token at rest in D1 | `apps/worker/src/crypto.ts` |
+| `DEEPSEEK_API_KEY` | cloud AI provider key | `/api/ai` drafting |
+
+### Steps
+
+1. **Log in to Cloudflare.**
+
+   ```bash
+   wrangler login
+   ```
+
+2. **Create the D1 database** and paste the returned `database_id` into
+   `[[d1_databases]]` in `apps/worker/wrangler.toml` (replacing the all-zeros
+   placeholder).
+
+   ```bash
+   cd apps/worker
+   wrangler d1 create linkedin-poster-db
+   ```
+
+   No migration step: the worker creates its own tables on first request
+   (`Repo.init()` / `SCHEMA_STATEMENTS` in `apps/worker/src/db.ts`).
+
+3. **Deploy the web app first** so you learn its Pages URL — the worker cannot
+   be configured without it.
+
+   ```bash
+   # from the repo root — builds packages/render first, then apps/web
+   VITE_API_URL=https://linkedin-poster-worker.<account>.workers.dev \
+     pnpm exec turbo run build --filter=@linkedin-poster/web --force
+   cd apps/web
+   wrangler pages deploy dist    # first run creates the project; note the printed *.pages.dev URL
+   ```
+
+   `VITE_API_URL` is baked into the bundle at build time. `--force` is not
+   optional: `turbo.json` does not declare that variable, so turbo's cache key
+   ignores it and a cached build would ship the previous URL. The worker URL is
+   the worker name from `apps/worker/wrangler.toml` (`linkedin-poster-worker`)
+   plus your `workers.dev` subdomain, so you can predict it; if it turns out
+   different, re-run step 3 after step 6 (one extra `wrangler pages deploy`).
+
+4. **Point the worker at both URLs** in `apps/worker/wrangler.toml` `[vars]`:
+
+   ```toml
+   APP_URL = "https://linkedin-poster-web.pages.dev"
+   LINKEDIN_REDIRECT_URI = "https://linkedin-poster-worker.<account>.workers.dev/api/auth/callback"
+   ENVIRONMENT = "production"
+   ```
+
+   Leave `DEFAULT_DAILY_CAP = "5"` unless you want a different daily limit.
+   `ENVIRONMENT = "production"` is what closes the local dev bypass — anything
+   other than `dev` (including unset) is treated as production.
+
+5. **Set the seven secrets** (each command reads the value from stdin):
+
+   ```bash
+   cd apps/worker
+   openssl rand -base64 48 | wrangler secret put APP_PASSWORD
+   openssl rand -base64 48 | wrangler secret put AUTH_SECRET
+   openssl rand -base64 48 | wrangler secret put AGENT_TOKEN
+   openssl rand -base64 32 | wrangler secret put TOKEN_ENCRYPTION_KEY
+   wrangler secret put LINKEDIN_CLIENT_ID     # LinkedIn Developer Portal → Auth
+   wrangler secret put LINKEDIN_CLIENT_SECRET
+   wrangler secret put DEEPSEEK_API_KEY       # https://platform.deepseek.com
+   ```
+
+   Keep the generated `APP_PASSWORD`, `AGENT_TOKEN` and `TOKEN_ENCRYPTION_KEY`
+   in a password manager — they are not retrievable from Cloudflare afterwards.
+
+6. **Deploy the worker.**
+
+   ```bash
+   cd apps/worker
+   wrangler deploy            # also installs the */15 cron trigger
+   ```
+
+   `deploy` is intentionally not a turbo task, so this is always manual.
+
+7. **Register the redirect URI** in the LinkedIn Developer Portal (your app →
+   **Auth**), exactly as it appears in `LINKEDIN_REDIRECT_URI` — scheme, host
+   and path included, no trailing slash. Add the **Share on LinkedIn** product
+   (`w_member_social`) under **Products** if you have not already.
+
+8. **First login and connect.** Open the Pages URL, sign in with
+   `APP_PASSWORD`, then click **Connect LinkedIn**. The OAuth callback lands on
+   `LINKEDIN_REDIRECT_URI` and redirects back to `APP_URL`.
+
+### Verify the deploy
 
 ```bash
-# Worker (creates D1 + cron + secrets)
-cd apps/worker
-wrangler d1 create linkedin-poster-db        # put the returned id in wrangler.toml
-wrangler secret put LINKEDIN_CLIENT_ID
-wrangler secret put LINKEDIN_CLIENT_SECRET
-wrangler secret put TOKEN_ENCRYPTION_KEY
-wrangler secret put DEEPSEEK_API_KEY
-wrangler secret put APP_PASSWORD             # long random operator password (browser login)
-wrangler secret put AUTH_SECRET              # long random HMAC key (session token signing)
-wrangler secret put AGENT_TOKEN              # bearer token for CLI / agents
-wrangler deploy
+# 1. Liveness: expect 200 and a JSON body
+curl -i https://linkedin-poster-worker.<account>.workers.dev/health
 
-# Web (Pages)
-cd apps/web
-VITE_API_URL=https://linkedin-poster-worker.<account>.workers.dev pnpm build
-wrangler pages deploy dist
+# 2. The auth gate is on: expect 401 {"error":"unauthorized"} with no credential
+curl -i https://linkedin-poster-worker.<account>.workers.dev/api/posts
+
+# A 503 {"error":"auth_not_configured"} instead means APP_PASSWORD or
+# AUTH_SECRET never made it to the worker — fix step 5, not the gate.
 ```
 
-Before the first public deploy:
+For **cron publishing**, schedule one post from the UI for the next
+quarter-hour and confirm it flips to `POSTED` on the next `*/15` tick. (`POST
+/api/debug/run-scheduler` is the fast path in local dev only.)
 
-1. Set `ENVIRONMENT = "production"` in `apps/worker/wrangler.toml` (and
-   `APP_URL` to the Pages origin — it is also the CORS allowlist) so a missing
-   secret returns `503` instead of falling back to the dev bypass.
-2. Generate long random values, e.g. `openssl rand -base64 48` for
-   `APP_PASSWORD`, `AUTH_SECRET` and `AGENT_TOKEN`.
-3. Add a Cloudflare **WAF rate-limit rule** on `POST /api/auth/login`
-   (e.g. 10 requests / minute / IP). The in-worker limiter is per isolate and
-   therefore only a best-effort first layer.
+### Warnings
+
+- **Never change `TOKEN_ENCRYPTION_KEY` after the first LinkedIn connect.** The
+  access token is stored encrypted in D1 under that key; a new key makes the
+  stored token undecryptable and you have to reconnect LinkedIn. There is no
+  re-key path.
+- **Rotating `AUTH_SECRET` logs everyone out.** Every issued session token is
+  signed with it, so all browsers and CLIs must log in again.
+- **Set both `APP_PASSWORD` and `AUTH_SECRET`, or neither.** The gate is off
+  *only* for the local dev bypass (`ENVIRONMENT=dev` with no `AUTH_SECRET`).
+  Every other combination fails closed with `503`.
+- **`APP_URL` must be the Pages origin exactly** — scheme + host, no trailing
+  slash, no path. It is both the CORS allowlist entry and the post-OAuth
+  redirect target, so a mismatch breaks the SPA with opaque CORS errors.
+
+Local dev mirrors the same names: copy `apps/worker/.dev.vars.example` to
+`apps/worker/.dev.vars` (gitignored) and fill in what you need. The dev bypass
+that skips login only applies on a local host with `ENVIRONMENT=dev` and no
+`AUTH_SECRET`.
+
+Before exposing the login form to the internet, also add a Cloudflare **WAF
+rate-limit rule** on `POST /api/auth/login` (e.g. 10 requests / minute / IP) —
+see [Authentication & access control](#authentication--access-control). The
+in-worker limiter is per isolate, so it is only a best-effort first layer.
 
 ## Commands
 

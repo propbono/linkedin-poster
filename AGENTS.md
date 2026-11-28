@@ -20,6 +20,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - **Never republish guard**: `Repo.updatePost`/`deletePost` reject `POSTED` posts (409). Editing/rescheduling only touches PENDING/FAILED/AUTH_NEEDED.
 - LinkedIn posting: `POST /v2/ugcPosts`, header `X-Restli-Protocol-Version: 2.0.0`, `author` = `urn:li:person:{oidc sub}`, 3,000-char text cap, single URL → `ARTICLE` link card. Access tokens last 60 days, no silent refresh → "Reconnect LinkedIn" banner.
 - Cron every 15 min, capped at `DEFAULT_DAILY_CAP` (5) posts/UTC-day.
+- **`VITE_API_URL` is baked into the web bundle at build time** and is not declared in `turbo.json`, so turbo's cache key ignores it — a cached build can ship the old worker URL. Build production with `--force` (see the README deploy runbook).
 
 ## Running
 
