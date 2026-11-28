@@ -418,7 +418,8 @@ curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
   -H 'Content-Type: application/json' -d '{"posts":[]}' $W/api/agent/posts
 #    expect 400 {"error":"Expected { posts: [{ markdown, scheduled_at }] }"} — the gate passed
 
-# 6. Log in from the shell (proves APP_PASSWORD + AUTH_SECRET are wired)
+# 6. Log in from the shell (proves APP_PASSWORD + AUTH_SECRET are wired; export
+#    it from your password manager first: APP_PASSWORD=…)
 curl -s -X POST $W/api/auth/login -H 'Content-Type: application/json' \
   -d "{\"password\":\"$APP_PASSWORD\"}" | head -c 120
 
@@ -430,6 +431,11 @@ A `503 {"error":"auth_not_configured"}` in (2) means `APP_PASSWORD` or
 `AUTH_SECRET` never made it to the worker — fix step 5, not the gate. A
 `503 {"error":"throttle_unavailable"}` in (6) means D1 is unreachable, so the
 login throttle cannot record failures and login is refused on purpose.
+
+Before running (5) and (6), export the values from your password manager
+(`AGENT_TOKEN=…`, `APP_PASSWORD=…`). An empty variable sends an empty password
+and (6) returns `401 {"error":"invalid_credentials"}`, which is a missing
+export, not a broken deploy.
 
 The login throttle table should also exist (it is created by migration `0002`
 and, failing that, on the first login attempt):
