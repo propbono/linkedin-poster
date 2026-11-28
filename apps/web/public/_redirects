@@ -1,0 +1,9 @@
+# Cloudflare Pages has no built-in SPA fallback, so without this rule every
+# client-side route 404s on a hard navigation or a refresh: deep links such as
+# /docs or /compose/<id>, and — critically — the LinkedIn OAuth landing pages
+# /auth/success and /auth/error, which the worker reaches by a full page
+# redirect (see apps/worker/src/index.ts).
+#
+# Existing files (JS/CSS/HTML/sourcemaps) are served directly; only paths with
+# no asset fall through to this 200-rewrite.
+/*    /index.html    200
