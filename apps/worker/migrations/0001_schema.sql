@@ -1,7 +1,7 @@
 -- D1 schema for the LinkedIn poster worker.
--- Applied idempotently at worker startup (see src/db.ts SCHEMA_SQL); this file
--- is the authoritative reference and can also be applied with
--- `wrangler d1 migrations apply linkedin-poster-db` for production.
+-- Applied idempotently at worker startup (see src/db.ts SCHEMA_STATEMENTS); this
+-- file is the authoritative reference and can also be applied with
+-- `pnpm exec wrangler d1 migrations apply linkedin-poster-db` for production.
 
 CREATE TABLE IF NOT EXISTS posts (
   id TEXT PRIMARY KEY,
