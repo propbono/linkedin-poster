@@ -291,6 +291,7 @@ That is eight secrets; the numbered steps below set all of them.
 1. **Log in to Cloudflare.**
 
    ```bash
+   cd apps/worker
    pnpm exec wrangler login
    ```
 
@@ -413,7 +414,9 @@ cd apps/worker && pnpm exec wrangler secret list
 pnpm exec wrangler d1 migrations list linkedin-poster-db --remote
 
 # 5. The agent namespace works with AGENT_TOKEN (export it first: AGENT_TOKEN=…)
-curl -s -H "Authorization: Bearer $AGENT_TOKEN" $W/api/agent/posts
+curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"posts":[]}' $W/api/agent/posts
+#    expect 400 {"error":"Expected { posts: [{ markdown, scheduled_at }] }"} — the gate passed
 
 # 6. Log in from the shell (proves APP_PASSWORD + AUTH_SECRET are wired)
 curl -s -X POST $W/api/auth/login -H 'Content-Type: application/json' \

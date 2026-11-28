@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, login, request } from '../src/api';
+import { ApiError, login, oauthStartUrl, request } from '../src/api';
 import { SESSION_TOKEN_KEY, clearSessionToken, getSessionToken, setSessionToken } from '../src/auth';
 
 class MemoryStorage implements Storage {
@@ -50,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -125,6 +126,18 @@ describe('login', () => {
       status: 429,
       message: 'Too many failed logins. Try again later.',
     });
+  });
+});
+
+describe('oauthStartUrl', () => {
+  it('prefixes the API base when VITE_API_URL is set', () => {
+    vi.stubEnv('VITE_API_URL', 'https://worker.example.com');
+    expect(oauthStartUrl()).toBe('https://worker.example.com/api/auth/login');
+  });
+
+  it('stays relative when VITE_API_URL is unset', () => {
+    vi.stubEnv('VITE_API_URL', '');
+    expect(oauthStartUrl()).toBe('/api/auth/login');
   });
 });
 

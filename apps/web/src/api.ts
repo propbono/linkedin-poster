@@ -62,6 +62,16 @@ export interface LoginResponse {
   dev_bypass?: boolean;
 }
 
+/**
+ * Absolute URL that starts the LinkedIn OAuth flow. The worker lives at a
+ * separate origin from the SPA in production, so this cannot be a same-origin
+ * relative path.
+ */
+export function oauthStartUrl(): string {
+  const base = (import.meta.env.VITE_API_URL as string | undefined) ?? '';
+  return `${base}/api/auth/login`;
+}
+
 /** Exchange the operator password for a session token. */
 export function login(password: string) {
   return request<LoginResponse>('/api/auth/login', {

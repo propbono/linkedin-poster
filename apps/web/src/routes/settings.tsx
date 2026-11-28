@@ -7,6 +7,7 @@ import {
   saveSettings,
   disconnectLinkedIn,
   formatDate,
+  oauthStartUrl,
 } from '../api';
 
 export function Settings() {
@@ -94,7 +95,7 @@ export function Settings() {
         ) : (
           <p>
             LinkedIn is not connected.{' '}
-            <a href="/api/auth/login" className="hint">
+            <a href={oauthStartUrl()} className="hint">
               Connect LinkedIn
             </a>
           </p>
