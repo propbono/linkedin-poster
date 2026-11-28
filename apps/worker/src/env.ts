@@ -13,7 +13,8 @@ export interface Env {
   DEEPSEEK_API_KEY: string;
   /**
    * Bearer token for the CLI / agent namespace (`/api/agent/*`). When unset the
-   * agent routes are rejected (except in `ENVIRONMENT=dev`).
+   * agent routes are rejected (except under the local-only dev bypass — see
+   * `gate.ts`).
    */
   AGENT_TOKEN?: string;
   /**
@@ -26,7 +27,10 @@ export interface Env {
   AUTH_SECRET?: string;
   /** Session lifetime in seconds (default 30 days). Non-secret config. */
   SESSION_TTL_SECONDS?: string;
-  /** Frontend origin, used to redirect after the OAuth callback and for CORS. */
+  /**
+   * Frontend origin: used for the OAuth callback redirect, CORS, and as the
+   * non-client-forgeable signal for the local-only dev bypass (see `gate.ts`).
+   */
   APP_URL: string;
   /** Max posts published per UTC day (safety cap). */
   DEFAULT_DAILY_CAP: string;

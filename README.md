@@ -71,10 +71,12 @@ pnpm dev
 - Worker: http://localhost:8787 (API, `/health`)
 - Web:   http://localhost:5173 (proxies `/api` and `/health` to the worker)
 
-Local dev runs with the auth gate **off** while `ENVIRONMENT=dev` and no
-`AUTH_SECRET` is set in `.dev.vars`: the login screen accepts any non-empty
-password and hands the SPA a `dev-bypass` token. To exercise real login locally,
-set both `APP_PASSWORD` and `AUTH_SECRET` (see “Authentication & access control”).
+Local dev runs with the auth gate **off** only when `APP_URL` (set in
+`.dev.vars`, see below) and the request host are both local while
+`ENVIRONMENT=dev` and no `AUTH_SECRET` is set in `.dev.vars`: the login screen
+accepts any non-empty password and hands the SPA a `dev-bypass` token. To
+exercise real login locally, set both `APP_PASSWORD` and `AUTH_SECRET` (see
+“Authentication & access control”).
 
 The worker also exposes a dev-only manual scheduler trigger at
 `POST http://localhost:8787/api/debug/run-scheduler` (instead of waiting for
@@ -175,21 +177,55 @@ session token, or `AGENT_TOKEN` on `/api/agent/*`.
   URN). The SPA treats its 401 as "not signed in" and shows the login screen.
   `GET /api/auth/login` stays public because the SPA reaches it by plain
   navigation, which cannot carry an `Authorization` header.
-- **Brute-force protection:** per-isolate in-memory limiter keyed by
-  `cf-connecting-ip` — 5 failures / 15 min → `429` with `Retry-After`. Isolates
-  are ephemeral and not shared, so add a Cloudflare **WAF rate-limiting rule on
-  `POST /api/auth/login`** as the durable second layer when deploying.
+- **Brute-force protection (two layers, keyed by `cf-connecting-ip`):** 5
+  failures / 15 min → `429` with `Retry-After`, returned *before* any password
+  comparison. Layer 1 is a per-isolate in-memory counter (cheap, lost on isolate
+  restart); layer 2 is the durable D1 table `login_attempts`
+  (`apps/worker/src/loginThrottle.ts`, migration
+  `apps/worker/migrations/0002_login_attempts.sql`), one row per IP with a fixed
+  15-minute window, pruned opportunistically. A successful login clears both.
+  Nothing about the password is ever stored. If D1 cannot be read the login is
+  **refused** with `503 { "error": "throttle_unavailable" }` — breaking D1 must
+  not be a way to skip throttling.
 - **CORS:** only the `APP_URL` origin plus `http://localhost:5173` and
   `http://127.0.0.1:5173`; `Authorization` and `Content-Type` are allowed.
   Arbitrary origins are never reflected.
 - **Fail closed:** when `APP_PASSWORD` or `AUTH_SECRET` is missing, gated routes
   answer `503 { "error": "auth_not_configured" }` and password login is refused.
-  **Dev exception:** with `ENVIRONMENT=dev` and `AUTH_SECRET` unset the gate is
-  off, so `pnpm dev` works without secrets. Anything other than `ENVIRONMENT=dev`
-  (including unset) is treated as production. Set both secrets, or neither.
+  **Dev exception (local-only, four conditions):** the gate is off only when
+  `ENVIRONMENT=dev` **and** `AUTH_SECRET` is unset **and** `APP_URL` is a local
+  origin **and** the request hostname is local (`localhost`, `*.localhost`,
+  `127.0.0.1`, `[::1]`), so `pnpm dev` works without secrets. A public hostname
+  never bypasses, no matter what `ENVIRONMENT` says — the local `APP_URL` check
+  is the non-client-forgeable signal: the request hostname is client-supplied
+  (a spoofed `Host: localhost` cannot open the gate), while `APP_URL` is the
+  worker's own config. `APP_URL` is deliberately **not** committed to
+  `wrangler.toml` (it lives in `.dev.vars`), so a deploy that never sets a local
+  `APP_URL` can never bypass even if `ENVIRONMENT=dev` ships by accident and
+  `AUTH_SECRET` is forgotten. Anything other than `ENVIRONMENT=dev` (including
+  unset) is treated as production. Set both secrets, or neither.
 - The web app keeps the session token in `localStorage`, sends it as
   `Authorization: Bearer`, and clears it on any 401 or on **Sign out**.
   `APP_PASSWORD` and `AUTH_SECRET` are never shipped to the browser.
+
+### Rate-limiting rule on the login endpoint (operator step)
+
+The Worker's own throttle is durable (D1) but still runs inside Cloudflare; the
+edge rule below is the layer that does **not** depend on the Worker's state at
+all (it keeps working when the Worker is cold, erroring or being flooded).
+
+1. Cloudflare dashboard → your account → **Security** → **WAF** →
+   **Rate limiting rules** → **Create rule**.
+2. **If incoming requests match** (wirefilter expression):
+   `http.request.method eq "POST" and http.request.uri.path eq "/api/auth/login"`
+3. **Rate**: 10 requests per 1 minute, counting by **IP**
+   (`cf.colo.id` not needed; leave *Counting characteristics* as IP), action
+   **Block** with a custom response status `429`.
+4. Same rule is available in code with `wrangler`/Terraform
+   (`ratelimit` / `http_ratelimit` rules) if you prefer infrastructure as code.
+
+That is the durable second layer: it is enforced at the edge, before the request
+reaches the Worker, so it cannot be bypassed by isolate churn or a D1 outage.
 
 ## LinkedIn setup (once, before real posting)
 
@@ -212,8 +248,13 @@ Worker config lives in `apps/worker/wrangler.toml`, Pages config in
 
 | Location | Values |
 |---|---|
-| `apps/worker/wrangler.toml` `[vars]` — committed, non-secret | `APP_URL`, `LINKEDIN_REDIRECT_URI`, `DEFAULT_DAILY_CAP`, `ENVIRONMENT`, optional `SESSION_TTL_SECONDS` |
+| `apps/worker/wrangler.toml` `[vars]` — committed, non-secret | `LINKEDIN_REDIRECT_URI`, `DEFAULT_DAILY_CAP`, `ENVIRONMENT`, optional `SESSION_TTL_SECONDS` |
 | Worker secrets — `wrangler secret put` in production, `apps/worker/.dev.vars` locally | the seven names below |
+| `.dev.vars` only (local dev) | `APP_URL` (local origin) |
+
+`APP_URL` is intentionally absent from the committed `wrangler.toml` so a deploy
+can never inherit a local origin; set it to the deployed Pages origin (a Worker
+variable/secret) before going live.
 
 | Secret | Purpose | Used by |
 |---|---|---|
@@ -240,10 +281,13 @@ Worker config lives in `apps/worker/wrangler.toml`, Pages config in
    ```bash
    cd apps/worker
    wrangler d1 create linkedin-poster-db
+   wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001 + 0002)
    ```
 
-   No migration step: the worker creates its own tables on first request
-   (`Repo.init()` / `SCHEMA_STATEMENTS` in `apps/worker/src/db.ts`).
+   The worker also creates its tables on first request (`Repo.init()` /
+   `SCHEMA_STATEMENTS` in `apps/worker/src/db.ts`), but applying migrations
+   keeps `wrangler d1 migrations list` honest (the login throttle table is
+   `0002_login_attempts`).
 
 3. **Deploy the web app first** so you learn its Pages URL — the worker cannot
    be configured without it.
@@ -263,17 +307,24 @@ Worker config lives in `apps/worker/wrangler.toml`, Pages config in
    plus your `workers.dev` subdomain, so you can predict it; if it turns out
    different, re-run step 3 after step 6 (one extra `wrangler pages deploy`).
 
-4. **Point the worker at both URLs** in `apps/worker/wrangler.toml` `[vars]`:
+4. **Point the worker at both URLs.** `LINKEDIN_REDIRECT_URI` in
+   `apps/worker/wrangler.toml` `[vars]`, and `APP_URL` as a Worker secret — it
+   is deliberately **not** committed to `wrangler.toml`:
 
    ```toml
-   APP_URL = "https://linkedin-poster-web.pages.dev"
    LINKEDIN_REDIRECT_URI = "https://linkedin-poster-worker.<account>.workers.dev/api/auth/callback"
    ENVIRONMENT = "production"
    ```
 
+   ```bash
+   wrangler secret put APP_URL   # https://linkedin-poster-web.pages.dev (also the CORS allowlist)
+   ```
+
    Leave `DEFAULT_DAILY_CAP = "5"` unless you want a different daily limit.
-   `ENVIRONMENT = "production"` is what closes the local dev bypass — anything
-   other than `dev` (including unset) is treated as production.
+   `ENVIRONMENT = "production"` closes the local dev bypass — anything other
+   than `dev` (including unset) is treated as production. The bypass also
+   requires a local `APP_URL` and a local request hostname, so it cannot fire
+   on a public hostname even if this step is forgotten.
 
 5. **Set the seven secrets** (each command reads the value from stdin):
 
@@ -335,21 +386,22 @@ quarter-hour and confirm it flips to `POSTED` on the next `*/15` tick. (`POST
 - **Rotating `AUTH_SECRET` logs everyone out.** Every issued session token is
   signed with it, so all browsers and CLIs must log in again.
 - **Set both `APP_PASSWORD` and `AUTH_SECRET`, or neither.** The gate is off
-  *only* for the local dev bypass (`ENVIRONMENT=dev` with no `AUTH_SECRET`).
-  Every other combination fails closed with `503`.
+  *only* for the local dev bypass (`ENVIRONMENT=dev`, no `AUTH_SECRET`, a local
+  `APP_URL` origin, and a local request hostname). Every other combination
+  fails closed with `503`.
 - **`APP_URL` must be the Pages origin exactly** — scheme + host, no trailing
   slash, no path. It is both the CORS allowlist entry and the post-OAuth
   redirect target, so a mismatch breaks the SPA with opaque CORS errors.
 
 Local dev mirrors the same names: copy `apps/worker/.dev.vars.example` to
 `apps/worker/.dev.vars` (gitignored) and fill in what you need. The dev bypass
-that skips login only applies on a local host with `ENVIRONMENT=dev` and no
-`AUTH_SECRET`.
+that skips login only applies when `APP_URL` (set in `.dev.vars`) and the
+request host are both local, with `ENVIRONMENT=dev` and no `AUTH_SECRET`.
 
 Before exposing the login form to the internet, also add a Cloudflare **WAF
-rate-limit rule** on `POST /api/auth/login` (e.g. 10 requests / minute / IP) —
-see [Authentication & access control](#authentication--access-control). The
-in-worker limiter is per isolate, so it is only a best-effort first layer.
+rate-limiting rule** on `POST /api/auth/login` (see *Rate-limiting rule on the
+login endpoint* above). The in-worker throttle is durable via D1 but the edge
+rule is the layer that does not depend on the Worker at all.
 
 ## Commands
 

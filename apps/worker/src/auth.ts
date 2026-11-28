@@ -1,6 +1,6 @@
 /**
- * Single-operator auth primitives: password check, stateless session tokens and
- * the in-memory login throttle.
+ * Single-operator auth primitives: password check and stateless session tokens.
+ * (Login throttling lives in `loginThrottle.ts`; the gate in `gate.ts`.)
  *
  * Two credentials gate this app (see `gate.ts`):
  *   - `APP_PASSWORD` -> exchanged at `POST /api/auth/login` for a session token.
@@ -171,66 +171,4 @@ export function bearerToken(header: string | null | undefined): string | null {
   if (!header) return null;
   const match = /^Bearer\s+(.+)$/iu.exec(header.trim());
   return match?.[1]?.trim() || null;
-}
-
-// ---------- login throttle (per isolate, in memory) ----------
-
-/**
- * Per-isolate brute-force limiter for `POST /api/auth/login`, keyed by
- * `cf-connecting-ip`. Cloudflare may run several isolates, so this is a
- * best-effort first layer — a WAF rate-limit rule on `/api/auth/login` is the
- * durable second layer (see README "Deploying to production").
- */
-export const LOGIN_MAX_FAILURES = 5;
-export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-
-interface ThrottleEntry {
-  failures: number;
-  resetAt: number;
-}
-
-const loginFailures = new Map<string, ThrottleEntry>();
-
-/** Remaining lockout for a client key. `retryAfter` is in seconds (0 = allowed). */
-export function loginThrottleStatus(
-  key: string,
-  nowMs: number = Date.now(),
-): { limited: boolean; retryAfter: number; failures: number } {
-  const entry = loginFailures.get(key);
-  if (!entry) return { limited: false, retryAfter: 0, failures: 0 };
-  if (entry.resetAt <= nowMs) {
-    loginFailures.delete(key);
-    return { limited: false, retryAfter: 0, failures: 0 };
-  }
-  const limited = entry.failures >= LOGIN_MAX_FAILURES;
-  return {
-    limited,
-    retryAfter: limited ? Math.max(1, Math.ceil((entry.resetAt - nowMs) / 1000)) : 0,
-    failures: entry.failures,
-  };
-}
-
-/** Record one failed login attempt for a client key. */
-export function recordLoginFailure(key: string, nowMs: number = Date.now()): void {
-  if (loginFailures.size > 5_000) {
-    for (const [existingKey, entry] of loginFailures) {
-      if (entry.resetAt <= nowMs) loginFailures.delete(existingKey);
-    }
-  }
-  const entry = loginFailures.get(key);
-  if (!entry || entry.resetAt <= nowMs) {
-    loginFailures.set(key, { failures: 1, resetAt: nowMs + LOGIN_WINDOW_MS });
-    return;
-  }
-  entry.failures += 1;
-}
-
-/** Clear the failure counter for a client key (after a successful login). */
-export function clearLoginFailures(key: string): void {
-  loginFailures.delete(key);
-}
-
-/** Test hook: drop all throttle state. */
-export function resetLoginThrottle(): void {
-  loginFailures.clear();
 }

@@ -1,19 +1,29 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_SESSION_TTL_SECONDS,
-  LOGIN_MAX_FAILURES,
   bearerToken,
   createSessionToken,
-  loginThrottleStatus,
   passwordMatches,
-  recordLoginFailure,
-  resetLoginThrottle,
   resolveSessionTtlSeconds,
   secretsMatch,
   timingSafeEqual,
   verifySessionToken,
 } from '../src/auth';
-import { isPublicRoute, isAgentRoute, gateTier, isAuthConfigured, isDevBypass } from '../src/gate';
+import {
+  LOGIN_MAX_FAILURES,
+  memoryThrottleStatus,
+  recordMemoryFailure,
+  resetLoginThrottle,
+} from '../src/loginThrottle';
+import {
+  isPublicRoute,
+  isAgentRoute,
+  gateTier,
+  isAuthConfigured,
+  isDevBypass,
+  isLocalHostname,
+  isLocalAppUrl,
+} from '../src/gate';
 import { makeEnv } from './helpers';
 
 describe('password check', () => {
@@ -119,21 +129,21 @@ describe('session tokens', () => {
   });
 });
 
-describe('login throttle', () => {
+describe('login throttle (in-memory layer)', () => {
   it('locks out after the configured number of failures and recovers after the window', () => {
     resetLoginThrottle();
     const key = '203.0.113.7';
     const now = Date.UTC(2026, 0, 1);
     for (let i = 0; i < LOGIN_MAX_FAILURES; i += 1) {
-      expect(loginThrottleStatus(key, now).limited).toBe(false);
-      recordLoginFailure(key, now);
+      expect(memoryThrottleStatus(key, now).limited).toBe(false);
+      recordMemoryFailure(key, now);
     }
-    const limited = loginThrottleStatus(key, now + 1000);
+    const limited = memoryThrottleStatus(key, now + 1000);
     expect(limited.limited).toBe(true);
     expect(limited.retryAfter).toBeGreaterThan(0);
 
     // Window rolls over.
-    expect(loginThrottleStatus(key, now + 16 * 60_000).limited).toBe(false);
+    expect(memoryThrottleStatus(key, now + 16 * 60_000).limited).toBe(false);
   });
 });
 
@@ -167,12 +177,52 @@ describe('route classification', () => {
     expect(gateTier('GET', '/health')).toBe('public');
   });
 
-  it('treats the gate as configured only with both secrets, and dev-only without AUTH_SECRET', () => {
+  it('treats the gate as configured only with both secrets, and dev-bypassed only on a local host', () => {
     expect(isAuthConfigured(makeEnv())).toBe(true);
     expect(isAuthConfigured(makeEnv({ AUTH_SECRET: undefined }))).toBe(false);
     expect(isAuthConfigured(makeEnv({ APP_PASSWORD: undefined }))).toBe(false);
-    expect(isDevBypass(makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: 'dev' }))).toBe(true);
-    expect(isDevBypass(makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: 'production' }))).toBe(false);
-    expect(isDevBypass(makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: undefined }))).toBe(false);
+
+    const devEnv = makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: 'dev', APP_URL: 'http://localhost:5173' });
+    expect(isDevBypass(devEnv, 'http://localhost:8787/api/posts')).toBe(true);
+    expect(isDevBypass(devEnv, 'https://linkedin-poster.pages.dev/api/posts')).toBe(false);
+    // A public APP_URL is authoritative: a spoofed local Host header cannot bypass.
+    expect(
+      isDevBypass(
+        makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: 'dev', APP_URL: 'https://linkedin-poster.pages.dev' }),
+        'http://localhost:8787/api/posts',
+      ),
+    ).toBe(false);
+    expect(
+      isDevBypass(
+        makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: 'production', APP_URL: 'http://localhost:5173' }),
+        'http://localhost:8787/api/posts',
+      ),
+    ).toBe(false);
+    expect(
+      isDevBypass(
+        makeEnv({ AUTH_SECRET: undefined, ENVIRONMENT: undefined, APP_URL: 'http://localhost:5173' }),
+        'http://localhost:8787/api/posts',
+      ),
+    ).toBe(false);
+    // AUTH_SECRET set on any host: never a bypass.
+    expect(isDevBypass(makeEnv({ ENVIRONMENT: 'dev', APP_URL: 'http://localhost:5173' }), 'http://localhost:8787/api/posts')).toBe(false);
+  });
+
+  it('recognises a local APP_URL origin as the authoritative signal', () => {
+    expect(isLocalAppUrl(makeEnv({ APP_URL: 'http://localhost:5173' }))).toBe(true);
+    expect(isLocalAppUrl(makeEnv({ APP_URL: 'http://127.0.0.1:5173' }))).toBe(true);
+    expect(isLocalAppUrl(makeEnv({ APP_URL: 'http://[::1]:5173' }))).toBe(true);
+    expect(isLocalAppUrl(makeEnv({ APP_URL: 'http://app.localhost:5173' }))).toBe(true);
+    expect(isLocalAppUrl(makeEnv({ APP_URL: 'https://linkedin-poster.pages.dev' }))).toBe(false);
+    expect(isLocalAppUrl(makeEnv({ APP_URL: '' }))).toBe(false);
+  });
+
+  it('recognises exactly the local hostnames', () => {
+    for (const host of ['localhost', 'LOCALHOST', '127.0.0.1', '[::1]', '::1', 'app.localhost']) {
+      expect(isLocalHostname(host), host).toBe(true);
+    }
+    for (const host of ['worker.example.com', 'notlocalhost', 'localhost.evil.com', '10.0.0.1', '']) {
+      expect(isLocalHostname(host), host).toBe(false);
+    }
   });
 });

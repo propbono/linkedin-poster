@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { app } from '../src/index';
 import type { Env } from '../src/env';
-import { createSessionToken, resetLoginThrottle, verifySessionToken } from '../src/auth';
+import { createSessionToken, verifySessionToken } from '../src/auth';
+import { resetLoginThrottle } from '../src/loginThrottle';
 import { makeEnv } from './helpers';
 
 const executionCtx = {} as ExecutionContext;
 
-function call(env: Env, path: string, init: RequestInit = {}): Promise<Response> {
-  return app.fetch(new Request(`https://worker.test${path}`, init), env, executionCtx);
+function call(env: Env, path: string, init: RequestInit = {}, origin = 'https://worker.test'): Promise<Response> {
+  return app.fetch(new Request(`${origin}${path}`, init), env, executionCtx);
 }
 
 function json(payload: unknown): RequestInit {
@@ -298,17 +299,24 @@ describe('fail closed', () => {
     expect(res.status).toBe(503);
   });
 
-  it('keeps local dev working without secrets', async () => {
-    const env = makeEnv({ APP_PASSWORD: undefined, AUTH_SECRET: undefined, AGENT_TOKEN: undefined, ENVIRONMENT: 'dev' });
-    expect((await call(env, '/api/stats')).status).toBe(200);
-    expect((await call(env, '/api/posts')).status).toBe(200);
-    expect((await call(env, '/api/agent/posts', json({ posts: [] }))).status).toBe(400);
+  it('keeps local dev working without secrets (local host only)', async () => {
+    const env = makeEnv({
+      APP_PASSWORD: undefined,
+      AUTH_SECRET: undefined,
+      AGENT_TOKEN: undefined,
+      ENVIRONMENT: 'dev',
+      APP_URL: 'http://localhost:5173',
+    });
+    const local = 'http://localhost:8787';
+    expect((await call(env, '/api/stats', {}, local)).status).toBe(200);
+    expect((await call(env, '/api/posts', {}, local)).status).toBe(200);
+    expect((await call(env, '/api/agent/posts', json({ posts: [] }), local)).status).toBe(400);
 
     // The SPA still needs *a* token to render in dev; any non-empty password works.
-    const login = await call(env, '/api/auth/login', json({ password: 'dev' }));
+    const login = await call(env, '/api/auth/login', json({ password: 'dev' }), local);
     expect(login.status).toBe(200);
     expect(((await login.json()) as { token: string; dev_bypass: boolean }).token).toBe('dev-bypass');
-    const empty = await call(env, '/api/auth/login', json({ password: '' }));
+    const empty = await call(env, '/api/auth/login', json({ password: '' }), local);
     expect(empty.status).toBe(401);
   });
 
