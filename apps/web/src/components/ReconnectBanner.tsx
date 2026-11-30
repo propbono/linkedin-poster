@@ -1,4 +1,4 @@
-import { useAuthStatus } from '../api';
+import { oauthStartUrl, useAuthStatus } from '../api';
 
 export function ReconnectBanner() {
   const { data, isLoading } = useAuthStatus();
@@ -10,7 +10,7 @@ export function ReconnectBanner() {
         <span>
           LinkedIn is not connected. Posts will stay in the queue until you connect.
         </span>
-        <a href="/api/auth/login">Connect LinkedIn</a>
+        <a href={oauthStartUrl()}>Connect LinkedIn</a>
       </div>
     );
   }
@@ -23,7 +23,7 @@ export function ReconnectBanner() {
           {data.days_until_expiry != null ? `${data.days_until_expiry} day(s)` : 'soon'}.
           Reconnect to keep auto-posting working.
         </span>
-        <a href="/api/auth/login">Reconnect LinkedIn</a>
+        <a href={oauthStartUrl()}>Reconnect LinkedIn</a>
       </div>
     );
   }

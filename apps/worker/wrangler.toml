@@ -15,15 +15,16 @@ crons = ["*/15 * * * *"]
 
 [vars]
 # Non-secret config. Secrets (LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET,
-# TOKEN_ENCRYPTION_KEY, DEEPSEEK_API_KEY, APP_PASSWORD, AUTH_SECRET, AGENT_TOKEN)
-# live in .dev.vars for local dev and in Workers Secrets for production.
+# TOKEN_ENCRYPTION_KEY, DEEPSEEK_API_KEY, APP_PASSWORD, AUTH_SECRET, AGENT_TOKEN,
+# APP_URL) live in .dev.vars for local dev and in Workers Secrets for production.
 #
 # ENVIRONMENT="dev" keeps the auth gate off while AUTH_SECRET is unset, so local
 # `pnpm dev` works without secrets. The bypass additionally requires a local
 # APP_URL origin AND a local request hostname (localhost / 127.0.0.1 / [::1]).
-# APP_URL is deliberately NOT committed here: it lives in .dev.vars so only an
-# explicitly set local origin can ever enable the bypass. A deploy that never
-# sets a local APP_URL can never bypass, no matter how ENVIRONMENT is set; still
+# APP_URL is deliberately NOT committed here: it lives in .dev.vars locally
+# (and as a Worker secret in production) so only an explicitly set local origin
+# can ever enable the bypass. A deploy that never sets a local APP_URL can
+# never bypass, no matter how ENVIRONMENT is set; still
 # set ENVIRONMENT="production" before deploying so a missing secret fails closed
 # with 503.
 LINKEDIN_REDIRECT_URI = "http://localhost:8787/api/auth/callback"

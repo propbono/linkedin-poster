@@ -2,10 +2,10 @@
 --
 -- Applied idempotently at runtime (src/db.ts LOGIN_ATTEMPT_SCHEMA_STATEMENTS,
 -- ensured by src/loginThrottle.ts); this file is the authoritative reference and
--- is what `wrangler d1 migrations apply` runs for production:
+-- is what `pnpm exec wrangler d1 migrations apply` runs for production:
 --   cd apps/worker
---   wrangler d1 migrations apply linkedin-poster-db --local    # local dev D1
---   wrangler d1 migrations apply linkedin-poster-db --remote   # production D1
+--   pnpm exec wrangler d1 migrations apply linkedin-poster-db --local    # local dev D1
+--   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # production D1
 --
 -- Design: one row per client IP with a fixed 15-minute window. A check is a
 -- single primary-key read, a failed attempt is a single atomic upsert, and the
