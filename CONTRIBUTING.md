@@ -21,7 +21,7 @@ production runbook.
 Everything runs through Turborepo from the repo root:
 
 ```bash
-pnpm typecheck   # tsc --noEmit in every package
+pnpm typecheck   # all four packages (tsc --noEmit; `node --check` for the CLI)
 pnpm test        # vitest suites: packages/render, apps/worker, apps/web
 pnpm build       # render → dist, worker typecheck, web vite build
 ```
