@@ -161,9 +161,19 @@ response (`x-restli-id` / body `id`, percent-encoded in the path).
 different columns (`status`/`error_log` vs `first_comment_status`/
 `first_comment_error`). A failing comment never marks a published post failed,
 never retries it and never creates a second share — the error just shows on the
-post. Reminder: **LinkedIn comments need `w_member_social_feed` in the current
-versioned API**; if the token only has `w_member_social`, the comment comes back
-`403` and is recorded as a comment error (the post still publishes).
+post.
+
+> **Caveat — comment permission.** The app calls the legacy
+> `POST https://api.linkedin.com/v2/socialActions/{postUrn}/comments` (same `/v2`
+> family as `/v2/ugcPosts`), but current LinkedIn docs document the versioned
+> `POST /rest/socialActions/{shareUrn|ugcPostUrn}/comments` with a
+> `Linkedin-Version` header, and list **`w_member_social_feed`** as the comment
+> permission. This app's OAuth flow asks for **`w_member_social`** only
+> (`apps/worker/src/oauth.ts`). If the token lacks the comment permission the
+> call fails (`401`/`403`, possibly `429`): the failure is recorded as a comment
+> error on the post, the post stays `POSTED`, and nothing is republished. To
+> actually publish comments, add the broader scope to the LinkedIn app / consent
+> screen and re-connect.
 
 ## Configuration & secrets
 
