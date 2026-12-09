@@ -137,6 +137,34 @@ posted:
 The UI preview uses the same `packages/render` code as the worker, so the
 preview is byte-for-byte what LinkedIn receives.
 
+### First comment (optional, per post)
+
+A link in the post body can cost reach, so the app can publish **one comment
+under the post** instead. Set it per post:
+
+- **Composer:** the “First comment (optional)” box under the schedule field. The
+  rendered preview below it is exactly what will be posted.
+- **Frontmatter:** `first_comment: <Markdown>` (aliases `firstComment`, `comment`).
+  It is a single-line value, and `\n` writes a line break.
+- **HTTP:** `first_comment` on `POST /api/posts`, `POST /api/agent/posts` and
+  `PATCH /api/posts/:id` (`null` clears it).
+
+It renders through the same `renderMarkdown` as the post body, so preview and
+payload match, and it is capped at LinkedIn's 1,250-character comment limit.
+
+Publishing order (see `apps/worker/src/scheduler.ts`): the share is created, the
+post is durably marked `POSTED`, and only then is
+`POST /v2/socialActions/{postUrn}/comments` called with the URN from the share
+response (`x-restli-id` / body `id`, percent-encoded in the path).
+
+**Failure isolation:** publish outcome and comment outcome are stored in
+different columns (`status`/`error_log` vs `first_comment_status`/
+`first_comment_error`). A failing comment never marks a published post failed,
+never retries it and never creates a second share — the error just shows on the
+post. Reminder: **LinkedIn comments need `w_member_social_feed` in the current
+versioned API**; if the token only has `w_member_social`, the comment comes back
+`403` and is recorded as a comment error (the post still publishes).
+
 ## Configuration & secrets
 
 Two homes: non-secret `[vars]` in `apps/worker/wrangler.toml`, and Worker
@@ -302,14 +330,15 @@ That is eight secrets; the numbered steps below set all of them.
    ```bash
    cd apps/worker
    pnpm exec wrangler d1 create linkedin-poster-db
-   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001 + 0002)
+   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001, 0002, 0004)
    ```
 
    The worker also creates its tables on first request (`Repo.init()` /
    `SCHEMA_STATEMENTS` in `apps/worker/src/db.ts`), but applying migrations
    keeps `wrangler d1 migrations list` honest (the login throttle table is
-   `0002_login_attempts`). Migrations are never applied by a build or by
-   `wrangler deploy` — only by this command (or by that runtime fallback).
+   `0002_login_attempts`, the first-comment columns are `0004_first_comment`).
+   Migrations are never applied by a build or by `wrangler deploy` — only by this
+   command (or by that runtime fallback).
 
 3. **Deploy the web app first** so you learn its Pages URL — the worker cannot
    be configured without it.
@@ -410,7 +439,7 @@ curl -i $W/api/posts
 # 3. Secrets arrived: expect all eight names (no values are printed)
 cd apps/worker && pnpm exec wrangler secret list
 
-# 4. Schema is applied: both migrations show as applied
+# 4. Schema is applied: every migration shows as applied
 pnpm exec wrangler d1 migrations list linkedin-poster-db --remote
 
 # 5. The agent namespace works with AGENT_TOKEN (export it first: AGENT_TOKEN=…)
@@ -491,9 +520,10 @@ existing database — that is how you lose the posts.
 - **Pages:** dashboard → Workers & Pages → `linkedin-poster-web` →
   **Deployments** → pick the previous deployment → **Rollback**.
 - **D1:** schema changes are forward-only. `0002_login_attempts` is additive
-  (`CREATE TABLE IF NOT EXISTS`), so an older worker still runs against it; a
-  future destructive change needs its own migration and a data backup
-  (`wrangler d1 export`).
+  (`CREATE TABLE IF NOT EXISTS`) and `0004_first_comment` only adds nullable
+  `posts` columns (`ALTER TABLE … ADD COLUMN`), so an older worker still runs
+  against the newer schema; a future destructive change needs its own migration
+  and a data backup (`wrangler d1 export`).
 
 ### Optional: custom domains
 
@@ -537,6 +567,10 @@ accepts an existing session token instead of the password.
 - **LinkedIn access tokens last 60 days and do not silently refresh.** The app
   shows a "Reconnect LinkedIn" banner near expiry; reconnect from the UI (the
   D1-backed token is re-encrypted, `TOKEN_ENCRYPTION_KEY` stays the same).
+- **A first comment can fail without failing the post.** That is by design: the
+  post stays `POSTED` and the error is recorded per post
+  (`first_comment_error`). Fix it by hand on LinkedIn — there is no automatic
+  retry, because a retry loop could double-comment or tempt a republish.
 
 Local dev mirrors the same names: copy `apps/worker/.dev.vars.example` to
 `apps/worker/.dev.vars` (gitignored) and fill in what you need. The dev bypass

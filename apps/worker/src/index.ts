@@ -3,6 +3,7 @@ import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import {
   LINKEDIN_MAX_CHARS,
+  LINKEDIN_MAX_COMMENT_CHARS,
   renderMarkdown,
   splitMarkdownFile,
   type AIAction,
@@ -93,6 +94,42 @@ function renderForPost(markdown: string): { ok: true; out: RenderOutput } | { ok
 interface PostInput {
   markdown?: unknown;
   scheduled_at?: unknown;
+  first_comment?: unknown;
+}
+
+interface CommentOutput {
+  first_comment: string | null;
+  first_comment_text: string | null;
+}
+
+/**
+ * Render the optional first comment with the SAME renderer as the post body, so
+ * the preview and the payload cannot drift. Absent/blank input means "no
+ * comment" (both fields null) rather than an error, so a post can clear it.
+ */
+function renderFirstComment(
+  input: unknown,
+): { ok: true; out: CommentOutput } | { ok: false; error: string } {
+  if (input === undefined || input === null) {
+    return { ok: true, out: { first_comment: null, first_comment_text: null } };
+  }
+  if (typeof input !== 'string') {
+    return { ok: false, error: 'first_comment must be a string' };
+  }
+  if (input.trim() === '') {
+    return { ok: true, out: { first_comment: null, first_comment_text: null } };
+  }
+  const rendered = renderMarkdown(input);
+  if (rendered.char_count === 0) {
+    return { ok: true, out: { first_comment: null, first_comment_text: null } };
+  }
+  if (rendered.char_count > LINKEDIN_MAX_COMMENT_CHARS) {
+    return {
+      ok: false,
+      error: `First comment is ${rendered.char_count} characters; LinkedIn allows ${LINKEDIN_MAX_COMMENT_CHARS}`,
+    };
+  }
+  return { ok: true, out: { first_comment: input, first_comment_text: rendered.text } };
 }
 
 /** Shared create-posts logic for POST /api/posts and POST /api/agent/posts. */
@@ -132,6 +169,11 @@ async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<str
       errors.push({ index: i, error: rendered.error });
       continue;
     }
+    const comment = renderFirstComment(item.first_comment);
+    if (!comment.ok) {
+      errors.push({ index: i, error: comment.error });
+      continue;
+    }
     const data: CreatePostData = {
       markdown,
       rendered_text: rendered.out.rendered_text,
@@ -140,6 +182,8 @@ async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<str
       link_url: rendered.out.link_url,
       author_urn: authorUrn,
       scheduled_at: scheduled as string,
+      first_comment: comment.out.first_comment,
+      first_comment_text: comment.out.first_comment_text,
     };
     created.push(await repo.createPost(data));
   }
@@ -365,6 +409,7 @@ app.post('/api/posts/parse', async (c) => {
   const { posts, warnings } = splitMarkdownFile(content);
   const drafts = posts.map((p) => {
     const rendered = renderMarkdown(p.markdown);
+    const comment = p.first_comment ? renderMarkdown(p.first_comment) : null;
     return {
       markdown: p.markdown,
       scheduled_at: p.scheduled_at ?? null,
@@ -373,6 +418,9 @@ app.post('/api/posts/parse', async (c) => {
       has_link_card: rendered.has_link_card,
       link_url: rendered.link_url,
       too_long: rendered.char_count > LINKEDIN_MAX_CHARS,
+      first_comment: p.first_comment ?? null,
+      first_comment_text: comment?.text ?? null,
+      first_comment_too_long: (comment?.char_count ?? 0) > LINKEDIN_MAX_COMMENT_CHARS,
       frontmatter: p.frontmatter,
     };
   });
@@ -415,6 +463,11 @@ async function handleUploadPosts(c: Context<{ Bindings: Env }>, body: Record<str
       errors.push({ index: i, error: rendered.error });
       continue;
     }
+    const comment = renderFirstComment(draft.first_comment);
+    if (!comment.ok) {
+      errors.push({ index: i, error: comment.error });
+      continue;
+    }
     created.push(
       await repo.createPost({
         markdown: draft.markdown,
@@ -424,6 +477,8 @@ async function handleUploadPosts(c: Context<{ Bindings: Env }>, body: Record<str
         link_url: rendered.out.link_url,
         author_urn: authorUrn,
         scheduled_at: scheduled as string,
+        first_comment: comment.out.first_comment,
+        first_comment_text: comment.out.first_comment_text,
       }),
     );
   }
@@ -452,8 +507,17 @@ app.patch('/api/posts/:id', async (c) => {
     if (err) return c.json({ error: err }, 400);
     updates.scheduled_at = body['scheduled_at'];
   }
+  if (body['first_comment'] !== undefined) {
+    const comment = renderFirstComment(body['first_comment']);
+    if (!comment.ok) return c.json({ error: comment.error }, 400);
+    updates.first_comment = comment.out.first_comment;
+    updates.first_comment_text = comment.out.first_comment_text;
+  }
   if (Object.keys(updates).length === 0) {
-    return c.json({ error: 'Nothing to update (provide markdown and/or scheduled_at)' }, 400);
+    return c.json(
+      { error: 'Nothing to update (provide markdown, first_comment and/or scheduled_at)' },
+      400,
+    );
   }
 
   const result = await repo.updatePost(c.req.param('id'), updates);

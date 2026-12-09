@@ -16,16 +16,16 @@ Personal LinkedIn post automation for a single user, at $0.
 8. **AI draft & edit** — pluggable providers: **DeepSeek** (cloud, existing access) and **Ollama** (local, $0). Draft from notes; rewrite, shorten, change tone, add a hook. Pick the default in settings.
 9. **CLI / agent access** — an external agent (or CLI) composes multiple Markdown posts and schedules them; they land in the app where you can review and edit.
 10. **Reconnect reminder** — a banner when the ~60-day LinkedIn token nears expiry (a LinkedIn rule; one-click re-auth).
+11. **First comment** — optionally auto-post one comment under a post (the usual home for a link, since a link in the body can cost reach). Settable per post in the composer, in frontmatter (`first_comment:`), or via the API; rendered with the same renderer as the body. Publish and comment outcomes are independent, so a failing comment never fails or republishes the post.
 
 ## Future (priority order)
 
-1. First-comment scheduling — auto-post a comment under a post.
-2. Recurring posts — repeat a post on a cycle (opt-in, low frequency).
-3. Threads — split one long post into a series.
-4. Hashtag suggestions.
-5. AI post ideas — generate a batch of post ideas from a topic.
-6. RSS / notes → drafts — review before posting.
-7. PDF carousels — LinkedIn document-style posts.
+1. Recurring posts — repeat a post on a cycle (opt-in, low frequency).
+2. Threads — split one long post into a series.
+3. Hashtag suggestions.
+4. AI post ideas — generate a batch of post ideas from a topic.
+5. RSS / notes → drafts — review before posting.
+6. PDF carousels — LinkedIn document-style posts.
 
 ## Not building
 

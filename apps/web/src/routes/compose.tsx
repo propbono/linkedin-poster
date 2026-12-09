@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { renderMarkdown, LINKEDIN_MAX_CHARS } from '@linkedin-poster/render';
+import { renderMarkdown, LINKEDIN_MAX_CHARS, LINKEDIN_MAX_COMMENT_CHARS } from '@linkedin-poster/render';
 import {
   usePost,
   useSettings,
@@ -32,6 +32,7 @@ export function Compose() {
   const settingsQuery = useSettings();
 
   const [markdown, setMarkdown] = useState('');
+  const [firstComment, setFirstComment] = useState('');
   const [scheduleLocal, setScheduleLocal] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -44,6 +45,7 @@ export function Compose() {
   useEffect(() => {
     if (editing && postQuery.data) {
       setMarkdown(postQuery.data.markdown);
+      setFirstComment(postQuery.data.first_comment ?? '');
       setScheduleLocal(toLocalInput(postQuery.data.scheduled_at));
       initializedSchedule.current = true;
     }
@@ -60,15 +62,20 @@ export function Compose() {
 
   const rendered = useMemo(() => renderMarkdown(markdown), [markdown]);
   const overLimit = rendered.char_count > LINKEDIN_MAX_CHARS;
+  // The comment preview runs through the same renderer as the body (and the
+  // worker renders it with that same function), so preview == posted payload.
+  const renderedComment = useMemo(() => renderMarkdown(firstComment), [firstComment]);
+  const commentOverLimit = renderedComment.char_count > LINKEDIN_MAX_COMMENT_CHARS;
+  const firstCommentOrNull = firstComment.trim() === '' ? null : firstComment;
 
   const saveMutation = useMutation({
     mutationFn: async () => {
       const scheduled_at = fromLocalInput(scheduleLocal);
       if (!scheduled_at) throw new Error('Pick a valid schedule time');
       if (editing) {
-        await updatePost(postId!, { markdown, scheduled_at });
+        await updatePost(postId!, { markdown, scheduled_at, first_comment: firstCommentOrNull });
       } else {
-        await createPosts([{ markdown, scheduled_at }]);
+        await createPosts([{ markdown, scheduled_at, first_comment: firstCommentOrNull }]);
       }
     },
     onSuccess: () => {
@@ -103,6 +110,7 @@ export function Compose() {
         .map((d) => ({
           markdown: d.draft.markdown,
           scheduled_at: fromLocalInput(d.scheduleLocal),
+          first_comment: d.draft.first_comment ?? null,
         }))
         .filter((p) => p.scheduled_at !== '');
       if (posts.length === 0) throw new Error('At least one draft needs a schedule time');
@@ -156,6 +164,26 @@ export function Compose() {
             />
           </div>
 
+          <div className="field">
+            <label>First comment (optional)</label>
+            <textarea
+              className="editor comment-editor"
+              value={firstComment}
+              onChange={(e) => setFirstComment(e.target.value)}
+              placeholder={
+                'Posted as one comment right after the post goes live — the usual place for a link, since links in the post body can reduce reach. Rendered with the same rules as the post body.'
+              }
+            />
+            <div className={`char-count ${commentOverLimit ? 'over' : ''}`}>
+              {renderedComment.char_count} / {LINKEDIN_MAX_COMMENT_CHARS} comment characters
+            </div>
+            {firstComment.trim() !== '' && (
+              <div className="preview comment-preview">
+                {renderedComment.text || '(renders to nothing — no comment will be posted)'}
+              </div>
+            )}
+          </div>
+
           {settingsQuery.data && settingsQuery.data.preferred_time_slots.length > 0 && (
             <div className="field">
               <label>Preferred slots</label>
@@ -179,7 +207,9 @@ export function Compose() {
 
           <button
             className="primary"
-            disabled={saveMutation.isPending || overLimit || markdown.trim() === ''}
+            disabled={
+              saveMutation.isPending || overLimit || commentOverLimit || markdown.trim() === ''
+            }
             onClick={() => saveMutation.mutate()}
           >
             {saveMutation.isPending ? 'Saving…' : editing ? 'Update post' : 'Schedule post'}
@@ -187,6 +217,11 @@ export function Compose() {
           {overLimit && (
             <p className="error-text" style={{ marginTop: 8 }}>
               Post is over the LinkedIn 3,000-character limit.
+            </p>
+          )}
+          {commentOverLimit && (
+            <p className="error-text" style={{ marginTop: 8 }}>
+              First comment is over the LinkedIn {LINKEDIN_MAX_COMMENT_CHARS}-character limit.
             </p>
           )}
         </div>
@@ -230,6 +265,14 @@ export function Compose() {
                   {d.draft.char_count} / {LINKEDIN_MAX_CHARS}{' '}
                   {d.draft.too_long ? '— over limit' : ''}
                 </div>
+                {d.draft.first_comment_text && (
+                  <div className="preview comment-preview">{d.draft.first_comment_text}</div>
+                )}
+                {d.draft.first_comment_too_long && (
+                  <div className="error-text">
+                    First comment is over the {LINKEDIN_MAX_COMMENT_CHARS}-character limit.
+                  </div>
+                )}
                 <div className="field" style={{ marginTop: 8 }}>
                   <label>Schedule post #{i + 1}</label>
                   <input

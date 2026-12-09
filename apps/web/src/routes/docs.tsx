@@ -70,6 +70,7 @@ const loginRes = `{
 const mdExample = `---
 scheduled_at: 2026-12-01T09:00:00Z
 title: Optional extra fields are ignored at publish time
+first_comment: The link is in the comments: https://example.com/docs
 ---
 # Launch post
 
@@ -92,7 +93,11 @@ scheduled_at: 2026-12-03T09:00:00Z
 
 const postsCreateReq = `{
   "posts": [
-    { "markdown": "# Hello\\n\\n- one", "scheduled_at": "2026-12-01T10:00:00Z" }
+    {
+      "markdown": "# Hello\\n\\n- one",
+      "scheduled_at": "2026-12-01T10:00:00Z",
+      "first_comment": "The link: https://example.com/a"
+    }
   ]
 }`;
 
@@ -117,6 +122,12 @@ const postsCreateRes = `{
       "linkedin_post_urn": null,
       "error_log": null,
       "posted_at": null,
+      "first_comment": "The link: https://example.com/a",
+      "first_comment_text": "The link: https://example.com/a",
+      "first_comment_status": null,
+      "first_comment_error": null,
+      "first_comment_id": null,
+      "first_comment_posted_at": null,
       "created_at": "2026-11-28T12:00:00.000Z",
       "updated_at": "2026-11-28T12:00:00.000Z"
     }
@@ -136,6 +147,9 @@ const parseRes = `{
       "has_link_card": true,
       "link_url": "https://example.com/docs",
       "too_long": false,
+      "first_comment": "The link: https://example.com/a",
+      "first_comment_text": "The link: https://example.com/a",
+      "first_comment_too_long": false,
       "frontmatter": { "scheduled_at": "2026-12-01T09:00:00Z", "title": "…" }
     }
   ],
@@ -279,7 +293,7 @@ const endpoints: EndpointRow[] = [
   { method: 'POST', path: '/api/posts', purpose: 'Create one or many posts from JSON.', auth: 'Session' },
   { method: 'POST', path: '/api/posts/parse', purpose: 'Parse a Markdown file and return rendered previews (no save).', auth: 'Session' },
   { method: 'POST', path: '/api/posts/upload', purpose: 'Parse a Markdown file and create the posts.', auth: 'Session' },
-  { method: 'PATCH', path: '/api/posts/:id', purpose: 'Update markdown and/or scheduled_at (rejects POSTED posts, 409).', auth: 'Session' },
+  { method: 'PATCH', path: '/api/posts/:id', purpose: 'Update markdown, first_comment and/or scheduled_at (rejects POSTED posts, 409).', auth: 'Session' },
   { method: 'DELETE', path: '/api/posts/:id', purpose: 'Delete a post (rejects POSTED posts, 409).', auth: 'Session' },
   { method: 'GET', path: '/api/stats', purpose: 'Queue stats: pending/posted/failed/auth_needed + daily cap.', auth: 'Session' },
   { method: 'GET', path: '/api/settings', purpose: 'Read user settings.', auth: 'Session' },
@@ -353,7 +367,8 @@ export function Docs() {
           Both <code>/api/posts</code> and <code>/api/agent/posts</code> accept the same body shapes:{' '}
           an array under <code>posts</code>, or a single <code>{'{ markdown, scheduled_at }'}</code>{' '}
           shortcut. A top-level <code>default_scheduled_at</code> fills in any item missing its own{' '}
-          <code>scheduled_at</code>.
+          <code>scheduled_at</code>. Each item may also carry <code>first_comment</code> (Markdown
+          for one comment posted under the share).
         </P>
       </Section>
 
@@ -376,8 +391,16 @@ export function Docs() {
             date-only value (<code>YYYY-MM-DD</code>) is treated as midnight UTC.
           </li>
           <li>
+            <code>first_comment</code> — optional Markdown for one comment published
+            under the post right after it goes live (aliases <code>firstComment</code>,{' '}
+            <code>comment</code>). It is a single-line value; write <code>\n</code> for a
+            line break. Rendered by the same renderer as the body (so the preview is
+            exact) and capped at LinkedIn's 1,250-character comment limit.
+          </li>
+          <li>
             Any other <code>key: value</code> lines are parsed and returned by{' '}
-            <code>/api/posts/parse</code>, but only <code>scheduled_at</code> affects scheduling.
+            <code>/api/posts/parse</code>, but only <code>scheduled_at</code> and{' '}
+            <code>first_comment</code> affect what is posted.
           </li>
         </ul>
 
@@ -398,6 +421,23 @@ export function Docs() {
           Exactly one URL in a post makes it a link card (<code>has_link_card: true</code>, with{' '}
           <code>link_url</code> set). The 3,000-character limit (Unicode code points) is enforced on
           create/upload — oversized posts are rejected with an error.
+        </P>
+
+        <H3>First comment</H3>
+        <P>
+          A link in the post body can suppress its reach, so put the link in the first comment
+          instead. Set it per post in the composer (“First comment”), in frontmatter
+          (<code>first_comment:</code>), or as <code>first_comment</code> on{' '}
+          <code>POST /api/posts</code>, <code>POST /api/agent/posts</code> and{' '}
+          <code>PATCH /api/posts/:id</code> (send <code>null</code> to clear it).
+        </P>
+        <P>
+          The post publishes first and is marked <code>POSTED</code>; only then is{' '}
+          <code>POST /v2/socialActions/{'{postUrn}'}/comments</code> called with the URN from the
+          share response, <code>{'{ actor, object, message: { text } }'}</code>. Comment outcome is
+          stored separately from the publish outcome (<code>first_comment_status</code> /{' '}
+          <code>first_comment_error</code>), so a failed comment never marks the post failed and
+          never triggers a republish — the error is shown on the post.
         </P>
       </Section>
 

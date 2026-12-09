@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { renderMarkdown } from '../src/renderer';
 import { splitMarkdownFile, parseFrontmatter } from '../src/frontmatter';
 import { toLittleText } from '../src/little-text';
+import { LINKEDIN_MAX_CHARS, LINKEDIN_MAX_COMMENT_CHARS } from '../src/types';
 
 describe('renderMarkdown', () => {
   it('renders headings as plain lines', () => {
@@ -107,6 +108,54 @@ describe('splitMarkdownFile', () => {
     expect(data['scheduled_at']).toBe('2026-11-01 09:00');
     const { data: d2 } = parseFrontmatter(['---', 'when: "2026-11-01"', '---', 'x']);
     expect(d2['when']).toBe('2026-11-01');
+  });
+
+  it('carries an optional first_comment from frontmatter', () => {
+    const file = [
+      '---',
+      'scheduled_at: 2026-11-01T09:00:00Z',
+      'first_comment: The link is in the comments.',
+      '---',
+      'Body',
+      '---',
+      'No comment here',
+    ].join('\n');
+    const result = splitMarkdownFile(file);
+    expect(result.posts[0]!.first_comment).toBe('The link is in the comments.');
+    expect(result.posts[1]!.first_comment).toBeUndefined();
+  });
+
+  it('accepts firstComment/comment aliases and expands \\n escapes', () => {
+    const file = [
+      '---',
+      'comment: Line one\\nLine two',
+      '---',
+      'Body',
+      '---',
+      '---',
+      'firstComment:   ',      '---',
+      'Body two',
+    ].join('\n');
+    const result = splitMarkdownFile(file);
+    expect(result.posts[0]!.first_comment).toBe('Line one\nLine two');
+    // A blank first_comment means "no comment", not an empty one.
+    expect(result.posts[1]!.first_comment).toBeUndefined();
+  });
+});
+
+// A first comment is not a second renderer: the worker and the web preview call
+// `renderMarkdown` on the comment Markdown exactly like the post body (see
+// apps/worker/test/first-comment.test.ts for the payload-level parity test).
+describe('first-comment rendering', () => {
+  it('uses the same lossy rules as a post body', () => {
+    const md = '# The link\n\nRead **[docs](https://example.com/a)**.\n\n- #tag';
+    expect(renderMarkdown(md).text).toBe('The link\n\nRead https://example.com/a.\n\n• #tag');
+  });
+
+  it('has a LinkedIn comment cap well under the post cap', () => {
+    expect(LINKEDIN_MAX_COMMENT_CHARS).toBe(1250);
+    expect(LINKEDIN_MAX_COMMENT_CHARS).toBeLessThan(LINKEDIN_MAX_CHARS);
+    expect(renderMarkdown('x'.repeat(1251)).char_count).toBe(1251);
   });
 });
 
