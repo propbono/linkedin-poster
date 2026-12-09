@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderMarkdown } from '../src/renderer';
-import { splitMarkdownFile, parseFrontmatter } from '../src/frontmatter';
+import { splitMarkdownFile, parseFrontmatter, extractImage } from '../src/frontmatter';
 import { toLittleText } from '../src/little-text';
 import { LINKEDIN_MAX_CHARS, LINKEDIN_MAX_COMMENT_CHARS } from '../src/types';
 
@@ -75,6 +75,55 @@ describe('renderMarkdown', () => {
   it('keeps a lone bullet line', () => {
     const r = renderMarkdown('- ');
     expect(r.text).toBe('•');
+  });
+
+  it('extracts an image reference as an attachment instead of text', () => {
+    const r = renderMarkdown('# Launch\n\n![screenshot](https://cdn.example.com/a.png)');
+    expect(r.text).toBe('Launch');
+    expect(r.images).toEqual([{ url: 'https://cdn.example.com/a.png' }]);
+    expect(r.char_count).toBe([...r.text].length);
+  });
+
+  it('drops the alt text from an inline image reference and keeps the rest of the line', () => {
+    const r = renderMarkdown('Before ![alt text](https://cdn.example.com/b.png) after');
+    expect(r.text).toBe('Before  after');
+    expect(r.images.map((i) => i.url)).toEqual(['https://cdn.example.com/b.png']);
+  });
+
+  it('does not count an image URL as a link-card URL', () => {
+    const r = renderMarkdown('Text ![x](https://cdn.example.com/c.png)');
+    expect(r.urls).toEqual([]);
+    expect(r.has_link_card).toBe(false);
+    expect(r.link_url).toBeNull();
+  });
+
+  it('lets an image win over a link card and reports the dropped URL', () => {
+    const r = renderMarkdown('Read [docs](https://example.com/docs) ![x](https://cdn.example.com/d.png)');
+    expect(r.text).toBe('Read https://example.com/docs');
+    expect(r.urls).toEqual(['https://example.com/docs']);
+    expect(r.has_link_card).toBe(false);
+    expect(r.link_url).toBeNull();
+    expect(r.dropped_link_url).toBe('https://example.com/docs');
+  });
+
+  it('reports every image reference in order', () => {
+    const r = renderMarkdown('![a](https://cdn.example.com/1.png)\n\n![b](https://cdn.example.com/2.png)');
+    expect(r.images).toEqual([
+      { url: 'https://cdn.example.com/1.png' },
+      { url: 'https://cdn.example.com/2.png' },
+    ]);
+  });
+
+  it('accepts an image title suffix and trailing punctuation', () => {
+    const r = renderMarkdown('![a](https://cdn.example.com/e.png "a title")');
+    expect(r.images).toEqual([{ url: 'https://cdn.example.com/e.png' }]);
+  });
+
+  it('leaves plain text and link-card posts untouched by the image path', () => {
+    const r = renderMarkdown('Just text with https://example.com/x');
+    expect(r.images).toEqual([]);
+    expect(r.dropped_link_url).toBeNull();
+    expect(r.has_link_card).toBe(true);
   });
 });
 
@@ -151,6 +200,36 @@ describe('splitMarkdownFile', () => {
     ].join('\n');
     const result = splitMarkdownFile(file);
     expect(result.posts[0]!.first_comment).toBeUndefined();
+  });
+
+  it('reads an optional image reference from frontmatter', () => {
+    const file = [
+      '---',
+      'scheduled_at: 2026-11-01T09:00:00Z',
+      'image: https://cdn.example.com/hero.png',
+      '---',
+      'Hello',
+      '---',
+      '---',
+      'image_url: "https://cdn.example.com/two.png"',
+      '---',
+      'World',
+      '---',
+      'No image here',
+    ].join('\n');
+    const result = splitMarkdownFile(file);
+    expect(result.posts).toHaveLength(3);
+    expect(result.posts[0]!.image).toBe('https://cdn.example.com/hero.png');
+    expect(result.posts[0]!.markdown).toBe('Hello');
+    expect(result.posts[1]!.image).toBe('https://cdn.example.com/two.png');
+    expect(result.posts[1]!.markdown).toBe('World');
+    expect(result.posts[2]!.image).toBeUndefined();
+    expect(result.posts[2]!.markdown).toBe('No image here');
+  });
+
+  it('ignores an empty frontmatter image', () => {
+    const { data } = parseFrontmatter(['---', 'image:', '---', 'x']);
+    expect(extractImage(data)).toBeUndefined();
   });
 });
 

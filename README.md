@@ -190,11 +190,57 @@ posted:
 - `**bold**` / `_italic_` → literal text, markers stripped
 - `- item` → `• item` · `1. item` → `1. item`
 - `[text](url)` → the URL as plain text (a single URL becomes a link card)
+- `![alt](url)` → an **image attachment** (see [Image posts](#image-posts)); the
+  reference contributes no text and the alt text is not used
 - `#tag` / `@Name` → verbatim (hashtags / mentions)
 - 3,000-character limit enforced at upload
 
 The UI preview uses the same `packages/render` code as the worker, so the
-preview is byte-for-byte what LinkedIn receives.
+preview is byte-for-byte what LinkedIn receives — and it shows the image that
+will attach, so nothing is silently dropped. `RenderResult.images` carries the
+references and `RenderResult.dropped_link_url` reports a link card that was
+discarded because the post has an image.
+
+## Image posts
+
+A post can attach **one image**. `![alt](https://…/x.png)` in the body, or
+`image: https://…/x.png` in a per-post frontmatter block (a Markdown file may
+use one or the other, not both). Publishing is three LinkedIn calls, in this
+order (verified against the Share on LinkedIn guide —
+[learn.microsoft.com/linkedin/consumer/integrations/self-serve/share-on-linkedin](https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin)):
+
+1. `POST /v2/assets?action=registerUpload` — `registerUploadRequest.recipes =
+   ["urn:li:digitalmediaRecipe:feedshare-image"]`, `owner` = the member Person
+   URN, `serviceRelationships` = `OWNER` / `urn:li:userGeneratedContent`. The
+   response yields `uploadMechanism["…MediaUploadHttpRequest"].uploadUrl` and the
+   `value.asset` URN (`urn:li:digitalmediaAsset:…`).
+2. `PUT` the raw binary to that `uploadUrl` with the same `Authorization` header.
+   LinkedIn's page says “POST” in prose but its own sample is `curl --upload-file`
+   (a PUT); the PUT is accepted and is what we send.
+3. `POST /v2/ugcPosts` with `shareMediaCategory: "IMAGE"` and
+   `media: [{ status: "READY", media: <asset URN> }]` next to
+   `shareCommentary.text`.
+
+Pipeline code: `apps/worker/src/media.ts` (download → R2 → register → upload →
+share) and `apps/worker/src/linkedin.ts` (the individual calls).
+
+- **Storage:** the binary lives in the R2 bucket bound as `MEDIA`
+  (`[[r2_buckets]]` in `apps/worker/wrangler.toml`). It is never written to D1.
+  D1 keeps only `image_url` (source), `image_r2_key` (R2 key, reusable on retry)
+  and `linkedin_asset_urn` (recorded as soon as step 1 succeeds).
+- **A post shows either an image or a link card, never both.** `shareContent`
+  cannot carry both and LinkedIn rejects the combination, so when a post has an
+  image the link card is dropped (and reported, see above).
+- **One image per post.** Two or more references are rejected with an error at
+  create/upload time instead of being silently dropped.
+- **No alt text.** The `feedshare-image` path has no reliable alt-text field, so
+  alt text is not sent and is not claimed in the types, UI or docs.
+- **Failures are per step and never fake a publish:** a failed download, R2
+  write, registration, binary upload or share sets the post to `FAILED` with the
+  failing step in `error_log` (`MediaError.step`). A 401/403 parks it in
+  `AUTH_NEEDED`. The post becomes `POSTED` only after the share call succeeds.
+- **Not supported:** video, documents/carousels, AI image generation, and image
+  resizing/optimisation. JPG, PNG and GIF up to 16 MiB (a Worker memory guard).
 
 ### First comment (optional, per post)
 
@@ -345,7 +391,8 @@ Worker config lives in `apps/worker/wrangler.toml`, Pages config in
 
 - Node 20+, pnpm 10, and `pnpm install` run once from the repo root.
 - A Cloudflare account. The free plan is enough for one operator: 100k Worker
-  requests/day, D1 within the free tier, and cron triggers included.
+  requests/day, D1 within the free tier, R2 within the free tier, and cron
+  triggers included.
 - A LinkedIn app with the **Share on LinkedIn** product (`w_member_social`) —
   see [LinkedIn setup](#linkedin-setup-once-before-real-posting).
 - `wrangler` is a dev dependency of both `apps/worker` and `apps/web`, so every
@@ -392,22 +439,32 @@ That is eight secrets; the numbered steps below set all of them.
    pnpm exec wrangler login
    ```
 
-2. **Create the D1 database** and paste the returned `database_id` into
-   `[[d1_databases]]` in `apps/worker/wrangler.toml` (replacing the all-zeros
-   placeholder).
+2. **Create the D1 database and the R2 bucket** and paste the returned
+   `database_id` into `[[d1_databases]]` in `apps/worker/wrangler.toml`
+   (replacing the all-zeros placeholder).
 
    ```bash
    cd apps/worker
    pnpm exec wrangler d1 create linkedin-poster-db
-   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001, 0002, 0004)
+   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001, 0002, 0003, 0004)
+   pnpm exec wrangler r2 bucket create linkedin-poster-media             # image posts
    ```
+
+   The R2 bucket is bound as `MEDIA` in `apps/worker/wrangler.toml`. Keep the
+   bucket name in sync with that binding (or edit both). Without the bucket,
+   text and link posts publish normally and image posts fail with
+   `R2 binding "MEDIA" is not configured on this Worker…`. Local `wrangler dev`
+   simulates the bucket on disk, so no account or bucket is needed for dev.
 
    The worker also creates its tables on first request (`Repo.init()` /
    `SCHEMA_STATEMENTS` in `apps/worker/src/db.ts`), but applying migrations
    keeps `wrangler d1 migrations list` honest (the login throttle table is
-   `0002_login_attempts`, the first-comment columns are `0004_first_comment`).
-   Migrations are never applied by a build or by `wrangler deploy` — only by this
-   command (or by that runtime fallback).
+   `0002_login_attempts`, the image columns are `0003_media`, the first-comment
+   columns are `0004_first_comment`). Note that migrations are not idempotent by
+   design (`0003_media` runs plain `ALTER TABLE … ADD COLUMN`), so apply each one
+   once; the runtime fallback tolerates an already-added column. Migrations are
+   never applied by a build or by `wrangler deploy` — only by this command (or
+   by that runtime fallback).
 
 3. **Deploy the web app first** so you learn its Pages URL — the worker cannot
    be configured without it.
@@ -508,20 +565,23 @@ curl -i $W/api/posts
 # 3. Secrets arrived: expect all eight names (no values are printed)
 cd apps/worker && pnpm exec wrangler secret list
 
-# 4. Schema is applied: every migration shows as applied
+# 4. Schema is applied: all four migrations show as applied
 pnpm exec wrangler d1 migrations list linkedin-poster-db --remote
 
-# 5. The agent namespace works with AGENT_TOKEN (export it first: AGENT_TOKEN=…)
+# 5. Image storage is bound: expect the MEDIA bucket name
+pnpm exec wrangler r2 bucket list | grep linkedin-poster-media
+
+# 6. The agent namespace works with AGENT_TOKEN (export it first: AGENT_TOKEN=…)
 curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
   -H 'Content-Type: application/json' -d '{"posts":[]}' $W/api/agent/posts
 #    expect 400 {"error":"Expected { posts: [{ markdown, scheduled_at }] }"} — the gate passed
 
-# 6. Log in from the shell (proves APP_PASSWORD + AUTH_SECRET are wired; export
+# 7. Log in from the shell (proves APP_PASSWORD + AUTH_SECRET are wired; export
 #    it from your password manager first: APP_PASSWORD=…)
 curl -s -X POST $W/api/auth/login -H 'Content-Type: application/json' \
   -d "{\"password\":\"$APP_PASSWORD\"}" | head -c 120
 
-# 7. Live logs while you click around the UI
+# 8. Live logs while you click around the UI
 pnpm exec wrangler tail
 ```
 
@@ -530,7 +590,7 @@ A `503 {"error":"auth_not_configured"}` in (2) means `APP_PASSWORD` or
 `503 {"error":"throttle_unavailable"}` in (6) means D1 is unreachable, so the
 login throttle cannot record failures and login is refused on purpose.
 
-Before running (5) and (6), export the values from your password manager
+Before running (6) and (7), export the values from your password manager
 (`AGENT_TOKEN=…`, `APP_PASSWORD=…`). An empty variable sends an empty password
 and (6) returns `401 {"error":"invalid_credentials"}`, which is a missing
 export, not a broken deploy.

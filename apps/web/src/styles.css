@@ -175,6 +175,19 @@ textarea:focus, input:focus, select:focus { outline: 2px solid #d0e3f5; border-c
 .char-count { font-size: 12px; color: var(--muted); text-align: right; margin-top: 4px; }
 .char-count.over { color: var(--danger); font-weight: 600; }
 
+/* Image attachment block in the compose preview (one image per post). */
+.attachment {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fff;
+}
+.attachment-head { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 8px; }
+.attachment-thumb { display: block; max-width: 100%; max-height: 260px; border-radius: 6px; margin-bottom: 8px; }
+.attachment-url { display: block; font-size: 12px; word-break: break-all; margin-bottom: 6px; }
+.draft-attachment { font-size: 12px; color: var(--muted); margin-top: 6px; word-break: break-all; }
+
 .field { margin-bottom: 14px; }
 .field label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; font-weight: 500; }
 

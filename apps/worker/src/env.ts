@@ -1,6 +1,12 @@
 /** Worker environment bindings (wrangler.toml vars + secrets). */
 export interface Env {
   DB: D1Database;
+  /**
+   * R2 bucket holding the source binary of image posts (never D1). Bound as
+   * `[[r2_buckets]] binding = "MEDIA"`; optional so a text-only deployment
+   * still boots, and image posts then fail with an actionable error.
+   */
+  MEDIA?: R2Bucket;
   /** LinkedIn OAuth app client id (secret). */
   LINKEDIN_CLIENT_ID: string;
   /** LinkedIn OAuth app client secret (secret). */

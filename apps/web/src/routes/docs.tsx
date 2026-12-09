@@ -76,6 +76,8 @@ first_comment: The link is in the comments: https://example.com/docs
 
 **Bold** becomes plain text, and a link [docs](https://example.com/docs) becomes the URL.
 
+Attach one image by referencing its URL: ![screenshot](https://example.com/hero.png)
+
 - first bullet
 - second bullet
 
@@ -83,6 +85,7 @@ first_comment: The link is in the comments: https://example.com/docs
 
 ---
 scheduled_at: 2026-12-03T09:00:00Z
+image: https://example.com/followup.png
 ---
 # Follow-up post
 
@@ -115,6 +118,9 @@ const postsCreateRes = `{
       "char_count": 12,
       "has_link_card": false,
       "link_url": null,
+      "image_url": null,
+      "image_r2_key": null,
+      "linkedin_asset_urn": null,
       "author_urn": "urn:li:person:abc123",
       "scheduled_at": "2026-12-01T10:00:00Z",
       "status": "PENDING",
@@ -146,6 +152,9 @@ const parseRes = `{
       "char_count": 120,
       "has_link_card": true,
       "link_url": "https://example.com/docs",
+      "images": [ { "url": "https://example.com/hero.png" } ],
+      "image_url": "https://example.com/hero.png",
+      "image_error": null,
       "too_long": false,
       "first_comment": "The link: https://example.com/a",
       "first_comment_text": "The link: https://example.com/a",
@@ -387,6 +396,11 @@ export function Docs() {
             <code>schedule</code>, and <code>when</code>.
           </li>
           <li>
+            <code>image</code> — absolute <code>http(s)</code> URL of the single image to attach
+            (aliases <code>image_url</code>, <code>imageUrl</code>, <code>picture</code>). An image
+            written in the body as <code>![alt](url)</code> is equivalent; set only one of the two.
+          </li>
+          <li>
             <code>"YYYY-MM-DD HH:MM"</code> is normalized to <code>"YYYY-MM-DDTHH:MM"</code>; a
             date-only value (<code>YYYY-MM-DD</code>) is treated as midnight UTC.
           </li>
@@ -410,7 +424,7 @@ export function Docs() {
           <li><code>- item</code> / <code>* item</code> / <code>+ item</code> → <code>• item</code>.</li>
           <li><code>1. item</code> / <code>1) item</code> → <code>1. item</code> (number preserved).</li>
           <li><code>[text](url)</code> → the URL as plain text.</li>
-          <li><code>![alt](url)</code> → the alt text only (no media upload).</li>
+          <li><code>![alt](url)</code> → an image attachment (not text). The image URL is downloaded by the worker, stored in R2 and uploaded to LinkedIn. Alt text is not sent: LinkedIn's image-share path has no reliable alt-text field.</li>
           <li><code>&lt;https://…&gt;</code> autolinks and bare URLs → the URL as plain text.</li>
           <li><code>#tag</code> / <code>@Name</code> → verbatim (hashtags / mentions).</li>
           <li><code>&gt; quote</code> → quote text, marker stripped.</li>
@@ -438,6 +452,32 @@ export function Docs() {
           <code>first_comment_error</code>), so a failed comment never marks the post failed and
           never triggers a republish — the error is shown on the post.
         </P>
+
+        <H3>Images</H3>
+        <ul>
+          <li>
+            A post may attach <strong>one</strong> image. Two or more references are rejected with
+            an error rather than silently dropped.
+          </li>
+          <li>
+            The image URL must be absolute <code>http(s)</code> and serve a JPG, PNG or GIF
+            (16 MiB limit). The worker downloads it at publish time and stores the binary in the
+            R2 <code>MEDIA</code> bucket — binaries are never stored in D1. D1 keeps the URL, the R2
+            key (<code>image_r2_key</code>) and the LinkedIn asset URN (<code>linkedin_asset_urn</code>).
+          </li>
+          <li>
+            <strong>A post shows either an image or a link card, never both.</strong>{' '}
+            <code>shareContent</code> cannot carry a link card and media at once, so when a post has
+            an image the link card is dropped and the renderer reports the discarded URL as{' '}
+            <code>dropped_link_url</code>; the composer preview shows the same note.
+          </li>
+          <li>
+            Publishing an image is three LinkedIn calls (register upload, upload the binary, create
+            the share with <code>shareMedia</code>). If any of them fails the post is marked{' '}
+            <code>FAILED</code> with the failing step in <code>error_log</code> — it is never marked{' '}
+            <code>POSTED</code>. Unsupported: video, documents/carousels, AI images, resizing.
+          </li>
+        </ul>
       </Section>
 
       <Section title="3. HTTP API reference">

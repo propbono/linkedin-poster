@@ -10,6 +10,14 @@ binding = "DB"
 database_name = "linkedin-poster-db"
 database_id = "00000000-0000-0000-0000-000000000000"
 
+# Image posts: the source binary of a post that carries an image is stored here
+# (never in D1). Create once with
+#   pnpm exec wrangler r2 bucket create linkedin-poster-media
+# Local `wrangler dev` simulates this bucket on disk; no account needed.
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "linkedin-poster-media"
+
 [triggers]
 crons = ["*/15 * * * *"]
 

@@ -67,6 +67,7 @@ export function Compose() {
   const renderedComment = useMemo(() => renderMarkdown(firstComment), [firstComment]);
   const commentOverLimit = renderedComment.char_count > LINKEDIN_MAX_COMMENT_CHARS;
   const firstCommentOrNull = firstComment.trim() === '' ? null : firstComment;
+  const tooManyImages = rendered.images.length > 1;
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -147,7 +148,7 @@ export function Compose() {
               value={markdown}
               onChange={(e) => setMarkdown(e.target.value)}
               placeholder={
-                '# A post title\n\nWrite your post here. **Bold** becomes plain text, - lists become • bullets, and [links](https://example.com) become URLs.\n\n#hashtag @mention'
+                '# A post title\n\nWrite your post here. **Bold** becomes plain text, - lists become • bullets, and [links](https://example.com) become URLs.\n\nAttach one image with ![screenshot](https://example.com/image.png) — it is uploaded to LinkedIn, and a post shows either an image or a link card (the image wins).\n\n#hashtag @mention'
               }
             />
             <div className={`char-count ${overLimit ? 'over' : ''}`}>
@@ -208,7 +209,7 @@ export function Compose() {
           <button
             className="primary"
             disabled={
-              saveMutation.isPending || overLimit || commentOverLimit || markdown.trim() === ''
+              saveMutation.isPending || overLimit || commentOverLimit || tooManyImages || markdown.trim() === ''
             }
             onClick={() => saveMutation.mutate()}
           >
@@ -222,6 +223,12 @@ export function Compose() {
           {commentOverLimit && (
             <p className="error-text" style={{ marginTop: 8 }}>
               First comment is over the LinkedIn {LINKEDIN_MAX_COMMENT_CHARS}-character limit.
+            </p>
+          )}
+          {tooManyImages && (
+            <p className="error-text" style={{ marginTop: 8 }}>
+              {rendered.images.length} image references found — LinkedIn takes one image per post.
+              Remove all but one.
             </p>
           )}
         </div>
@@ -273,6 +280,12 @@ export function Compose() {
                     First comment is over the {LINKEDIN_MAX_COMMENT_CHARS}-character limit.
                   </div>
                 )}
+                {d.draft.image_url && (
+                  <div className="draft-attachment">
+                    Image: <code>{d.draft.image_url}</code>
+                  </div>
+                )}
+                {d.draft.image_error && <div className="error-text">{d.draft.image_error}</div>}
                 <div className="field" style={{ marginTop: 8 }}>
                   <label>Schedule post #{i + 1}</label>
                   <input

@@ -132,6 +132,12 @@ export interface ParseDraft {
   char_count: number;
   has_link_card: boolean;
   link_url: string | null;
+  /** Image references found in the body (LinkedIn attaches at most one). */
+  images: { url: string }[];
+  /** The image this post would attach (body reference, else frontmatter `image`). */
+  image_url: string | null;
+  /** Set when the image references cannot be attached (e.g. more than one). */
+  image_error: string | null;
   too_long: boolean;
   /** Optional first-comment Markdown from frontmatter. */
   first_comment: string | null;
