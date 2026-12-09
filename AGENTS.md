@@ -41,6 +41,12 @@ pnpm build        # turbo run build (render → worker typecheck + web vite buil
 - Manual scheduler trigger (dev only): `POST /api/debug/run-scheduler` (session-gated like everything else).
 - Worker HTTP tests drive the real Hono app via `app.fetch(request, env)` with a fake D1 (`apps/worker/test/helpers.ts`) and need no workerd.
 
+## Licensing & public docs
+
+- The repo is **AGPL-3.0-or-later** (`LICENSE`, plus a `license` field in the root and every workspace `package.json`). New workspace packages need the same field; there is no per-package license variation.
+- `README.md`, `AGENTS.md`/`CLAUDE.md` and `CONTRIBUTING.md` are public-facing: keep them free of internal workflow/tooling names. Checks a contributor runs are `pnpm typecheck`, `pnpm test`, `pnpm build` (see `CONTRIBUTING.md`).
+- README structure: quickstart (bring-your-own `LINKEDIN_CLIENT_ID`/`LINKEDIN_CLIENT_SECRET`, no hosted service) → prior art → what this is/isn't → then the long production runbook. Keep the quickstart above the runbook and do not document unreleased features as shipped.
+
 ## Maintaining this file
 
 Keep this file for knowledge useful to almost every future agent session in this project.
