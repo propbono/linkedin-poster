@@ -1,4 +1,4 @@
-import type { RenderResult } from './types';
+import type { ImageAttachment, RenderResult } from './types';
 
 /**
  * Markdown → LinkedIn plain-text renderer.
@@ -9,12 +9,21 @@ import type { RenderResult } from './types';
  * to the exact string that gets posted, so the UI preview and the API payload
  * are guaranteed to match.
  *
+ * Images are the one exception to "text only": `![alt](url)` becomes a
+ * structured attachment (`images`) *beside* the text instead of literal text.
+ * LinkedIn attaches the binary on the `feedshare-image` path, which has no
+ * reliable alt-text field, so the alt text is not used and no alt metadata is
+ * claimed anywhere. A post cannot carry both a link card and an image on
+ * `shareContent`, so an image suppresses the link card and the dropped URL is
+ * reported in `dropped_link_url` (never silently).
+ *
  * Rules (locked in the requirements research §4.4):
  *   - `# Heading`        → heading text on its own line
  *   - `**bold**`/`_i_`   → literal text, markers stripped
  *   - `- item` / `* item`→ `• item`
  *   - `1. item`          → `1. item`
  *   - `[text](url)`      → the URL as plain text
+ *   - `![alt](url)`      → an image attachment in `images` (no text emitted)
  *   - `#tag` / `@Name`   → verbatim (hashtags / mentions)
  *   - `> quote`          → quote text, markers stripped
  *   - `` `code` `` / fences → literal code text
@@ -29,10 +38,10 @@ function cleanUrl(url: string): string {
 }
 
 /**
- * Transform inline Markdown in a single text fragment, collecting every URL
- * encountered. Returns the rendered plain text.
+ * Transform inline Markdown in a single text fragment, collecting every URL and
+ * image reference encountered. Returns the rendered plain text.
  */
-function processInline(text: string, urls: string[]): string {
+function processInline(text: string, urls: string[], images: ImageAttachment[]): string {
   const ph: string[] = [];
   const stash = (value: string): string => {
     ph.push(value);
@@ -44,10 +53,14 @@ function processInline(text: string, urls: string[]): string {
   // 1. Inline code spans first — contents are literal.
   s = s.replace(/`([^`]+)`/g, (_m, code: string) => stash(code));
 
-  // 2. Images `![alt](url)` → alt text (MVP has no media upload; URL is dropped).
+  // 2. Images `![alt](url)` → an attachment; the reference emits no text.
+  //    (No alt text: the LinkedIn image upload path does not carry it.)
   s = s.replace(
-    /!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g,
-    (_m, alt: string) => stash(alt.trim()),
+    /!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+["'][^"']*["'])?\s*\)/g,
+    (_m, _alt: string, url: string) => {
+      images.push({ url: cleanUrl(url) });
+      return stash('');
+    },
   );
 
   // 3. Links `[text](url)` → the URL as plain text.
@@ -98,6 +111,7 @@ function isHorizontalRule(trimmed: string): boolean {
  */
 export function renderMarkdown(md: string): RenderResult {
   const urls: string[] = [];
+  const images: ImageAttachment[] = [];
   const normalized = md.replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
   const out: string[] = [];
@@ -137,7 +151,7 @@ export function renderMarkdown(md: string): RenderResult {
     // Heading
     let m = /^(#{1,6})\s+(.*)$/.exec(line);
     if (m) {
-      const text = processInline(m[2]!.trim(), urls).trim();
+      const text = processInline(m[2]!.trim(), urls, images).trim();
       if (text) out.push(text);
       continue;
     }
@@ -145,7 +159,7 @@ export function renderMarkdown(md: string): RenderResult {
     // Blockquote
     m = /^\s*>\s?(.*)$/.exec(line);
     if (m) {
-      const text = processInline(m[1]!.trim(), urls).trim();
+      const text = processInline(m[1]!.trim(), urls, images).trim();
       if (text) out.push(text);
       continue;
     }
@@ -153,7 +167,7 @@ export function renderMarkdown(md: string): RenderResult {
     // Unordered list
     m = /^\s*[-*+]\s+(.*)$/.exec(line);
     if (m) {
-      const text = processInline(m[1]!.trim(), urls).trim();
+      const text = processInline(m[1]!.trim(), urls, images).trim();
       out.push(text ? `• ${text}` : '•');
       continue;
     }
@@ -161,13 +175,13 @@ export function renderMarkdown(md: string): RenderResult {
     // Ordered list
     m = /^\s*(\d{1,9})[.)]\s+(.*)$/.exec(line);
     if (m) {
-      const text = processInline(m[2]!.trim(), urls).trim();
+      const text = processInline(m[2]!.trim(), urls, images).trim();
       out.push(`${m[1]}. ${text}`);
       continue;
     }
 
     // Regular paragraph line
-    out.push(processInline(line.trim(), urls).trim());
+    out.push(processInline(line.trim(), urls, images).trim());
   }
 
   // Collapse runs of blank lines and trim leading/trailing whitespace.
@@ -185,8 +199,19 @@ export function renderMarkdown(md: string): RenderResult {
   const text = collapsed.join('\n').replace(/^\n+/, '').replace(/\n+$/, '');
 
   const char_count = [...text].length;
-  const has_link_card = urls.length === 1;
-  const link_url = has_link_card ? urls[0]! : null;
+  // `shareContent` holds either a link card or media, never both: an image wins.
+  const single_url = urls.length === 1 ? urls[0]! : null;
+  const has_media = images.length > 0;
+  const has_link_card = !has_media && single_url !== null;
+  const link_url = has_link_card ? single_url : null;
 
-  return { text, char_count, urls, has_link_card, link_url };
+  return {
+    text,
+    char_count,
+    urls,
+    has_link_card,
+    link_url,
+    images,
+    dropped_link_url: has_media ? single_url : null,
+  };
 }

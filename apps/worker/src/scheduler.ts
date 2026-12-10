@@ -1,6 +1,7 @@
 import type { Env } from './env';
 import { Repo } from './db';
 import { createComment, createUgcPost } from './linkedin';
+import { publishImagePost } from './media';
 import { decryptToken } from './crypto';
 
 export interface AuthState {
@@ -51,6 +52,11 @@ export interface SchedulerResult {
 /**
  * Publish due posts. Runs every 15 minutes from the cron trigger; I/O-bound so
  * the free-tier 10ms CPU limit is a non-issue.
+ *
+ * Text-only and link-card posts keep their single `ugcPosts` call. Posts with an
+ * `image_url` run the media pipeline instead (download → R2 → register → upload
+ * → share, see `media.ts`). Either way the post becomes POSTED only after the
+ * share call succeeds, so a failed image post never looks published.
  */
 export async function runScheduler(env: Env, now: Date = new Date()): Promise<SchedulerResult> {
   const repo = new Repo(env.DB);
@@ -89,14 +95,31 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
     // never reach the FAILED/AUTH_NEEDED branches below.
     let postUrn: string;
     try {
-      const { urn } = await createUgcPost(
-        auth.accessToken,
-        auth.personUrn,
-        post.rendered_text,
-        post.link_url,
-      );
-      postUrn = urn;
-      await repo.markPosted(post.id, urn, urn, now.toISOString());
+      if (post.image_url) {
+        const res = await publishImagePost(env, {
+          postId: post.id,
+          accessToken: auth.accessToken,
+          ownerUrn: auth.personUrn,
+          text: post.rendered_text,
+          imageUrl: post.image_url,
+          r2Key: post.image_r2_key,
+          // Persist the R2 key as soon as the binary is stored, and the asset
+          // URN as soon as the upload registration succeeds.
+          onStoredImage: (r2Key) => repo.setPostImageKey(post.id, r2Key),
+          onAssetRegistered: (assetUrn, r2Key) => repo.setPostAsset(post.id, assetUrn, r2Key),
+        });
+        postUrn = res.urn;
+        await repo.markPosted(post.id, res.id, res.urn, now.toISOString());
+      } else {
+        const { urn } = await createUgcPost(
+          auth.accessToken,
+          auth.personUrn,
+          post.rendered_text,
+          post.link_url,
+        );
+        postUrn = urn;
+        await repo.markPosted(post.id, urn, urn, now.toISOString());
+      }
       result.posted++;
     } catch (err) {
       const status = (err as Error & { status?: number }).status;

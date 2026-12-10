@@ -83,11 +83,24 @@ export function extractFirstComment(frontmatter: Record<string, string>): string
 }
 
 /**
+ * Normalize the image URL from frontmatter (accepts a few common keys).
+ *
+ * Body syntax `![alt](url)` stays the primary way to attach an image; this is
+ * the per-post frontmatter equivalent used by Markdown file uploads.
+ */
+export function extractImage(frontmatter: Record<string, string>): string | undefined {
+  const raw =
+    frontmatter['image'] ?? frontmatter['image_url'] ?? frontmatter['imageUrl'] ?? frontmatter['picture'];
+  const trimmed = raw?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/**
  * Split one Markdown file into one or more posts.
  *
  * Posts are separated by a horizontal rule (`---` on its own line). Each
  * section may open with a YAML frontmatter block (`--- … ---`) carrying
- * per-post metadata such as `scheduled_at`.
+ * per-post metadata such as `scheduled_at` and an optional `image`.
  */
 export function splitMarkdownFile(content: string): MarkdownFileResult {
   const warnings: string[] = [];
@@ -138,6 +151,7 @@ export function splitMarkdownFile(content: string): MarkdownFileResult {
       frontmatter,
       scheduled_at: extractScheduledAt(frontmatter),
       first_comment: extractFirstComment(frontmatter),
+      image: extractImage(frontmatter),
     });
   }
 

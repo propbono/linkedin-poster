@@ -18,7 +18,7 @@ export const LOGIN_ATTEMPT_SCHEMA_STATEMENTS = [
 ];
 
 export const SCHEMA_STATEMENTS = [
-  'CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, markdown TEXT NOT NULL, rendered_text TEXT NOT NULL, char_count INTEGER NOT NULL, has_link_card INTEGER NOT NULL DEFAULT 0, link_url TEXT, author_urn TEXT, scheduled_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'PENDING\', linkedin_post_id TEXT, linkedin_post_urn TEXT, error_log TEXT, posted_at TEXT, first_comment TEXT, first_comment_text TEXT, first_comment_status TEXT, first_comment_error TEXT, first_comment_id TEXT, first_comment_posted_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, markdown TEXT NOT NULL, rendered_text TEXT NOT NULL, char_count INTEGER NOT NULL, has_link_card INTEGER NOT NULL DEFAULT 0, link_url TEXT, image_url TEXT, image_r2_key TEXT, linkedin_asset_urn TEXT, author_urn TEXT, scheduled_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'PENDING\', linkedin_post_id TEXT, linkedin_post_urn TEXT, error_log TEXT, posted_at TEXT, first_comment TEXT, first_comment_text TEXT, first_comment_status TEXT, first_comment_error TEXT, first_comment_id TEXT, first_comment_posted_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
   'CREATE INDEX IF NOT EXISTS idx_posts_status_scheduled ON posts (status, scheduled_at)',
   'CREATE INDEX IF NOT EXISTS idx_posts_posted_at ON posts (posted_at)',
   'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)',
@@ -44,6 +44,18 @@ export const POST_COLUMN_MIGRATIONS = [
   'ALTER TABLE posts ADD COLUMN first_comment_posted_at TEXT',
 ];
 
+/**
+ * Image-attachment columns (see `migrations/0003_media.sql`). The `CREATE TABLE`
+ * above already has them for a fresh database; these `ALTER`s upgrade a database
+ * created before 0003. D1 has no `ADD COLUMN IF NOT EXISTS`, so `init()` runs
+ * them and swallows the "duplicate column name" error.
+ */
+export const POST_MEDIA_COLUMN_STATEMENTS = [
+  'ALTER TABLE posts ADD COLUMN image_url TEXT',
+  'ALTER TABLE posts ADD COLUMN image_r2_key TEXT',
+  'ALTER TABLE posts ADD COLUMN linkedin_asset_urn TEXT',
+];
+
 interface PostRow {
   id: string;
   markdown: string;
@@ -51,6 +63,9 @@ interface PostRow {
   char_count: number;
   has_link_card: number;
   link_url: string | null;
+  image_url: string | null;
+  image_r2_key: string | null;
+  linkedin_asset_urn: string | null;
   author_urn: string | null;
   scheduled_at: string;
   status: PostStatus;
@@ -76,6 +91,9 @@ function rowToPost(r: PostRow): Post {
     char_count: r.char_count,
     has_link_card: r.has_link_card === 1,
     link_url: r.link_url,
+    image_url: r.image_url ?? null,
+    image_r2_key: r.image_r2_key ?? null,
+    linkedin_asset_urn: r.linkedin_asset_urn ?? null,
     author_urn: r.author_urn,
     scheduled_at: r.scheduled_at,
     status: r.status,
@@ -100,6 +118,8 @@ export interface CreatePostData {
   char_count: number;
   has_link_card: boolean;
   link_url: string | null;
+  /** Source image URL; null for text and link-card posts. */
+  image_url?: string | null;
   author_urn: string | null;
   scheduled_at: string;
   /** Raw first-comment Markdown (null = post without a comment). */
@@ -107,6 +127,13 @@ export interface CreatePostData {
   /** The exact comment text posted right after the share (null = no comment). */
   first_comment_text: string | null;
 }
+
+/**
+ * Databases whose media columns are already known to exist. D1 has no
+ * `ADD COLUMN IF NOT EXISTS`, so the tolerant `ALTER`s below only need to run
+ * once per isolate instead of on every request (one `Repo` per request).
+ */
+const mediaColumnsReady = new WeakSet<D1Database>();
 
 /** Small typed repository over the D1 database. */
 export class Repo {
@@ -117,6 +144,16 @@ export class Repo {
       await this.db.prepare(stmt).run();
     }
     await this.applyMissingPostColumns();
+    if (!mediaColumnsReady.has(this.db)) {
+      for (const stmt of POST_MEDIA_COLUMN_STATEMENTS) {
+        try {
+          await this.db.prepare(stmt).run();
+        } catch {
+          // Column already exists (fresh database, or 0003 already applied).
+        }
+      }
+      mediaColumnsReady.add(this.db);
+    }
   }
 
   private async applyMissingPostColumns(): Promise<void> {
@@ -139,9 +176,9 @@ export class Repo {
     await this.db
       .prepare(
         `INSERT INTO posts
-          (id, markdown, rendered_text, char_count, has_link_card, link_url, author_urn,
+          (id, markdown, rendered_text, char_count, has_link_card, link_url, image_url, author_urn,
            scheduled_at, status, first_comment, first_comment_text, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -150,6 +187,7 @@ export class Repo {
         data.char_count,
         data.has_link_card ? 1 : 0,
         data.link_url,
+        data.image_url ?? null,
         data.author_urn,
         data.scheduled_at,
         data.first_comment ?? null,
@@ -218,6 +256,7 @@ export class Repo {
     const char_count = data.char_count ?? existing.char_count;
     const has_link_card = data.has_link_card ?? existing.has_link_card;
     const link_url = data.link_url === undefined ? existing.link_url : data.link_url;
+    const image_url = data.image_url === undefined ? existing.image_url : data.image_url;
     const scheduled_at = data.scheduled_at ?? existing.scheduled_at;
     const author_urn = data.author_urn === undefined ? existing.author_urn : data.author_urn;
     const first_comment =
@@ -229,8 +268,8 @@ export class Repo {
       .prepare(
         `UPDATE posts
          SET markdown = ?, rendered_text = ?, char_count = ?, has_link_card = ?, link_url = ?,
-             scheduled_at = ?, author_urn = ?, first_comment = ?, first_comment_text = ?,
-             updated_at = ?
+             image_url = ?, image_r2_key = ?, linkedin_asset_urn = ?, scheduled_at = ?,
+             author_urn = ?, first_comment = ?, first_comment_text = ?, updated_at = ?
          WHERE id = ?`,
       )
       .bind(
@@ -239,6 +278,10 @@ export class Repo {
         char_count,
         has_link_card ? 1 : 0,
         link_url,
+        image_url,
+        // A changed image URL invalidates the stored binary and the asset URN.
+        image_url === existing.image_url ? existing.image_r2_key : null,
+        image_url === existing.image_url ? existing.linkedin_asset_urn : null,
         scheduled_at,
         author_urn,
         first_comment,
@@ -299,6 +342,18 @@ export class Repo {
   }
 
   /**
+   * Record where an image post's binary lives in R2 (before any LinkedIn call,
+   * so a retry reuses the stored binary instead of downloading it again).
+   */
+  async setPostImageKey(id: string, r2Key: string): Promise<void> {
+    const now = new Date().toISOString();
+    await this.db
+      .prepare(`UPDATE posts SET image_r2_key = ?, updated_at = ? WHERE id = ?`)
+      .bind(r2Key, now, id)
+      .run();
+  }
+
+  /**
    * Record a failed first comment. Deliberately scoped to POSTED rows and to the
    * `first_comment_*` columns: a comment failure must never change `status`
    * (that would let the scheduler republish the share) or `error_log`.
@@ -312,6 +367,20 @@ export class Repo {
          WHERE id = ? AND status = 'POSTED'`,
       )
       .bind(error, now, id)
+      .run();
+  }
+
+  /**
+   * Record the LinkedIn asset URN that `shareContent.media` will reference,
+   * as soon as the upload registration succeeds.
+   */
+  async setPostAsset(id: string, assetUrn: string, r2Key: string): Promise<void> {
+    const now = new Date().toISOString();
+    await this.db
+      .prepare(
+        `UPDATE posts SET linkedin_asset_urn = ?, image_r2_key = ?, updated_at = ? WHERE id = ?`,
+      )
+      .bind(assetUrn, r2Key, now, id)
       .run();
   }
 

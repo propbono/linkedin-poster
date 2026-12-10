@@ -67,13 +67,28 @@ export function Compose() {
   const renderedComment = useMemo(() => renderMarkdown(firstComment), [firstComment]);
   const commentOverLimit = renderedComment.char_count > LINKEDIN_MAX_COMMENT_CHARS;
   const firstCommentOrNull = firstComment.trim() === '' ? null : firstComment;
+  const tooManyImages = rendered.images.length > 1;
+  const postBodyHasImage = useMemo(
+    () => renderMarkdown(postQuery.data?.markdown ?? '').images.length > 0,
+    [postQuery.data?.markdown],
+  );
 
   const saveMutation = useMutation({
     mutationFn: async () => {
       const scheduled_at = fromLocalInput(scheduleLocal);
       if (!scheduled_at) throw new Error('Pick a valid schedule time');
       if (editing) {
-        await updatePost(postId!, { markdown, scheduled_at, first_comment: firstCommentOrNull });
+        const patch: { markdown: string; scheduled_at: string; first_comment?: string | null; image_url?: string | null } = {
+          markdown,
+          scheduled_at,
+          first_comment: firstCommentOrNull,
+        };
+        if (!postBodyHasImage) {
+          patch.image_url = postQuery.data?.image_url ?? null;
+        } else if (rendered.images.length === 0) {
+          patch.image_url = null;
+        }
+        await updatePost(postId!, patch);
       } else {
         await createPosts([{ markdown, scheduled_at, first_comment: firstCommentOrNull }]);
       }
@@ -111,6 +126,7 @@ export function Compose() {
           markdown: d.draft.markdown,
           scheduled_at: fromLocalInput(d.scheduleLocal),
           first_comment: d.draft.first_comment ?? null,
+          image_url: d.draft.frontmatter_image ?? undefined,
         }))
         .filter((p) => p.scheduled_at !== '');
       if (posts.length === 0) throw new Error('At least one draft needs a schedule time');
@@ -147,7 +163,7 @@ export function Compose() {
               value={markdown}
               onChange={(e) => setMarkdown(e.target.value)}
               placeholder={
-                '# A post title\n\nWrite your post here. **Bold** becomes plain text, - lists become • bullets, and [links](https://example.com) become URLs.\n\n#hashtag @mention'
+                '# A post title\n\nWrite your post here. **Bold** becomes plain text, - lists become • bullets, and [links](https://example.com) become URLs.\n\nAttach one image with ![screenshot](https://example.com/image.png) — it is uploaded to LinkedIn, and a post shows either an image or a link card (the image wins).\n\n#hashtag @mention'
               }
             />
             <div className={`char-count ${overLimit ? 'over' : ''}`}>
@@ -208,7 +224,7 @@ export function Compose() {
           <button
             className="primary"
             disabled={
-              saveMutation.isPending || overLimit || commentOverLimit || markdown.trim() === ''
+              saveMutation.isPending || overLimit || commentOverLimit || tooManyImages || markdown.trim() === ''
             }
             onClick={() => saveMutation.mutate()}
           >
@@ -224,11 +240,17 @@ export function Compose() {
               First comment is over the LinkedIn {LINKEDIN_MAX_COMMENT_CHARS}-character limit.
             </p>
           )}
+          {tooManyImages && (
+            <p className="error-text" style={{ marginTop: 8 }}>
+              {rendered.images.length} image references found — LinkedIn takes one image per post.
+              Remove all but one.
+            </p>
+          )}
         </div>
 
         <div className="card">
           <h2>LinkedIn preview (exact text)</h2>
-          <Preview markdown={markdown} />
+          <Preview markdown={markdown} imageUrl={editing ? postQuery.data?.image_url : undefined} />
         </div>
       </div>
 
@@ -273,6 +295,17 @@ export function Compose() {
                     First comment is over the {LINKEDIN_MAX_COMMENT_CHARS}-character limit.
                   </div>
                 )}
+                {d.draft.image_url && (
+                  <div className="draft-attachment">
+                    Image: <code>{d.draft.image_url}</code>
+                  </div>
+                )}
+                {d.draft.dropped_link_url && (
+                  <div className="draft-attachment">
+                    Link card dropped (image wins): <code>{d.draft.dropped_link_url}</code>
+                  </div>
+                )}
+                {d.draft.image_error && <div className="error-text">{d.draft.image_error}</div>}
                 <div className="field" style={{ marginTop: 8 }}>
                   <label>Schedule post #{i + 1}</label>
                   <input

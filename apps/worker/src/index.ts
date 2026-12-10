@@ -8,6 +8,7 @@ import {
   splitMarkdownFile,
   type AIAction,
   type AIRequest,
+  type RenderResult,
   type UserSettings,
 } from '@linkedin-poster/render';
 import type { Env } from './env';
@@ -68,25 +69,94 @@ interface RenderOutput {
   char_count: number;
   has_link_card: boolean;
   link_url: string | null;
+  image_url: string | null;
+  dropped_link_url: string | null;
 }
 
-/** Render Markdown and enforce the LinkedIn 3,000-char limit. */
-function renderForPost(markdown: string): { ok: true; out: RenderOutput } | { ok: false; error: string } {
+/**
+ * Resolve the one image a post attaches, from its Markdown references plus an
+ * optional frontmatter `image:`.
+ *
+ * Exactly one is allowed: LinkedIn's `shareContent` carries a single image on
+ * the `feedshare-image` path, and refusing a second reference is how nothing gets
+ * silently dropped at publish time.
+ */
+function resolveImageUrl(
+  images: readonly { url: string }[],
+  frontmatterImage?: string,
+): { ok: true; image_url: string | null } | { ok: false; error: string } {
+  const candidates = [...images.map((i) => i.url)];
+  if (frontmatterImage) candidates.push(frontmatterImage);
+  const unique = [...new Set(candidates)];
+
+  if (unique.length > 1) {
+    return {
+      ok: false,
+      error:
+        `A post can attach one image, but ${unique.length} were found (${unique.join(', ')}). ` +
+        'Remove the extras (LinkedIn takes a single image per share).',
+    };
+  }
+  const url = unique[0];
+  if (!url) return { ok: true, image_url: null };
+  if (!/^https?:\/\//i.test(url)) {
+    return {
+      ok: false,
+      error: `Image URL must be an absolute http(s) URL: ${url}`,
+    };
+  }
+  return { ok: true, image_url: url };
+}
+
+/**
+ * Media wins over a link card: derive the persisted/preview link-card view once
+ * the post's single image is resolved. When an image is present the link card
+ * is suppressed and its URL is reported as `dropped_link_url` (same semantics
+ * as `RenderResult.dropped_link_url`).
+ */
+function linkCardView(
+  rendered: RenderResult,
+  imageUrl: string | null,
+): { has_link_card: boolean; link_url: string | null; dropped_link_url: string | null } {
+  const hasImage = imageUrl !== null;
+  return {
+    has_link_card: !hasImage && rendered.has_link_card,
+    link_url: hasImage ? null : rendered.link_url,
+    dropped_link_url: hasImage
+      ? (rendered.link_url ?? rendered.dropped_link_url)
+      : rendered.dropped_link_url,
+  };
+}
+
+/** Render Markdown and enforce the LinkedIn 3,000-char limit and image rules. */
+function renderForPost(
+  markdown: string,
+  frontmatterImage?: string,
+): { ok: true; out: RenderOutput } | { ok: false; error: string } {
   const rendered = renderMarkdown(markdown);
-  if (rendered.char_count === 0) return { ok: false, error: 'Post is empty' };
   if (rendered.char_count > LINKEDIN_MAX_CHARS) {
     return {
       ok: false,
       error: `Post is ${rendered.char_count} characters; LinkedIn allows ${LINKEDIN_MAX_CHARS}`,
     };
   }
+  const image = resolveImageUrl(rendered.images, frontmatterImage);
+  if (!image.ok) return { ok: false, error: image.error };
+  // A post is empty only when there is neither text nor a resolved image; an
+  // image-only post is valid (LinkedIn defaults an empty commentary to "").
+  if (rendered.char_count === 0 && image.image_url === null) {
+    return { ok: false, error: 'Post is empty' };
+  }
+  const link = linkCardView(rendered, image.image_url);
   return {
     ok: true,
     out: {
       rendered_text: rendered.text,
       char_count: rendered.char_count,
-      has_link_card: rendered.has_link_card,
-      link_url: rendered.link_url,
+      has_link_card: link.has_link_card,
+      link_url: link.link_url,
+      image_url: image.image_url,
+      dropped_link_url: link.dropped_link_url,
     },
   };
 }
@@ -95,6 +165,7 @@ interface PostInput {
   markdown?: unknown;
   scheduled_at?: unknown;
   first_comment?: unknown;
+  image_url?: unknown;
 }
 
 interface CommentOutput {
@@ -141,7 +212,7 @@ async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<str
   const items: PostInput[] = Array.isArray(raw)
     ? (raw as PostInput[])
     : typeof body['markdown'] === 'string'
-      ? [{ markdown: body['markdown'], scheduled_at: body['scheduled_at'], first_comment: body['first_comment'] }]
+      ? [{ markdown: body['markdown'], scheduled_at: body['scheduled_at'], first_comment: body['first_comment'], image_url: body['image_url'] }]
       : [];
 
   if (items.length === 0) {
@@ -164,7 +235,12 @@ async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<str
       errors.push({ index: i, error: scheduleError });
       continue;
     }
-    const rendered = renderForPost(markdown);
+    const imageUrl = item.image_url;
+    if (imageUrl != null && typeof imageUrl !== 'string') {
+      errors.push({ index: i, error: 'image_url must be a string' });
+      continue;
+    }
+    const rendered = renderForPost(markdown, typeof imageUrl === 'string' ? imageUrl : undefined);
     if (!rendered.ok) {
       errors.push({ index: i, error: rendered.error });
       continue;
@@ -180,6 +256,7 @@ async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<str
       char_count: rendered.out.char_count,
       has_link_card: rendered.out.has_link_card,
       link_url: rendered.out.link_url,
+      image_url: rendered.out.image_url,
       author_urn: authorUrn,
       scheduled_at: scheduled as string,
       first_comment: comment.out.first_comment,
@@ -410,13 +487,21 @@ app.post('/api/posts/parse', async (c) => {
   const drafts = posts.map((p) => {
     const rendered = renderMarkdown(p.markdown);
     const comment = p.first_comment ? renderMarkdown(p.first_comment) : null;
+    const image = resolveImageUrl(rendered.images, p.image);
+    const image_url = image.ok ? image.image_url : (p.image ?? rendered.images[0]?.url ?? null);
+    const link = linkCardView(rendered, image_url);
     return {
       markdown: p.markdown,
       scheduled_at: p.scheduled_at ?? null,
       rendered_text: rendered.text,
       char_count: rendered.char_count,
-      has_link_card: rendered.has_link_card,
-      link_url: rendered.link_url,
+      has_link_card: link.has_link_card,
+      link_url: link.link_url,
+      dropped_link_url: link.dropped_link_url,
+      images: rendered.images,
+      image_url,
+      frontmatter_image: p.image ?? null,
+      image_error: image.ok ? null : image.error,
       too_long: rendered.char_count > LINKEDIN_MAX_CHARS,
       first_comment: p.first_comment ?? null,
       first_comment_text: comment?.text ?? null,
@@ -458,7 +543,7 @@ async function handleUploadPosts(c: Context<{ Bindings: Env }>, body: Record<str
       errors.push({ index: i, error: scheduleError });
       continue;
     }
-    const rendered = renderForPost(draft.markdown);
+    const rendered = renderForPost(draft.markdown, draft.image);
     if (!rendered.ok) {
       errors.push({ index: i, error: rendered.error });
       continue;
@@ -475,6 +560,7 @@ async function handleUploadPosts(c: Context<{ Bindings: Env }>, body: Record<str
         char_count: rendered.out.char_count,
         has_link_card: rendered.out.has_link_card,
         link_url: rendered.out.link_url,
+        image_url: rendered.out.image_url,
         author_urn: authorUrn,
         scheduled_at: scheduled as string,
         first_comment: comment.out.first_comment,
@@ -492,15 +578,58 @@ app.patch('/api/posts/:id', async (c) => {
   const body = await c.req.json().catch(() => null);
   if (!body || typeof body !== 'object') return c.json({ error: 'Invalid JSON body' }, 400);
 
+  const explicitImage = body['image_url'];
+  if (explicitImage !== undefined && explicitImage !== null && typeof explicitImage !== 'string') {
+    return c.json({ error: 'image_url must be a string or null' }, 400);
+  }
+
+  const existing = await repo.getPost(c.req.param('id'));
+  if (!existing) return c.json({ error: 'Post not found' }, 404);
+
   const updates: Partial<CreatePostData> = {};
   if (typeof body['markdown'] === 'string') {
-    const rendered = renderForPost(body['markdown']);
-    if (!rendered.ok) return c.json({ error: rendered.error }, 400);
+    const rendered = renderMarkdown(body['markdown']);
+    if (rendered.char_count > LINKEDIN_MAX_CHARS) {
+      return c.json({ error: `Post is ${rendered.char_count} characters; LinkedIn allows ${LINKEDIN_MAX_CHARS}` }, 400);
+    }
+
+    let imageUrl: string | null;
+    if (rendered.images.length > 0 || explicitImage !== undefined) {
+      const image = resolveImageUrl(
+        rendered.images,
+        typeof explicitImage === 'string' ? explicitImage : undefined,
+      );
+      if (!image.ok) return c.json({ error: image.error }, 400);
+      imageUrl = image.image_url;
+    } else {
+      imageUrl = existing.image_url;
+    }
+
+    if (rendered.char_count === 0 && imageUrl === null) {
+      return c.json({ error: 'Post is empty' }, 400);
+    }
+
+    const link = linkCardView(rendered, imageUrl);
     updates.markdown = body['markdown'];
-    updates.rendered_text = rendered.out.rendered_text;
-    updates.char_count = rendered.out.char_count;
-    updates.has_link_card = rendered.out.has_link_card;
-    updates.link_url = rendered.out.link_url;
+    updates.rendered_text = rendered.text;
+    updates.char_count = rendered.char_count;
+    updates.has_link_card = link.has_link_card;
+    updates.link_url = link.link_url;
+    updates.image_url = imageUrl;
+  } else if (explicitImage !== undefined) {
+    const rendered = renderMarkdown(existing.markdown);
+    const image = resolveImageUrl(
+      rendered.images,
+      typeof explicitImage === 'string' ? explicitImage : undefined,
+    );
+    if (!image.ok) return c.json({ error: image.error }, 400);
+    if (rendered.char_count === 0 && image.image_url === null) {
+      return c.json({ error: 'Post is empty' }, 400);
+    }
+    const link = linkCardView(rendered, image.image_url);
+    updates.image_url = image.image_url;
+    updates.has_link_card = link.has_link_card;
+    updates.link_url = link.link_url;
   }
   if (body['scheduled_at'] !== undefined) {
     const err = validateScheduledAt(body['scheduled_at']);
@@ -515,7 +644,7 @@ app.patch('/api/posts/:id', async (c) => {
   }
   if (Object.keys(updates).length === 0) {
     return c.json(
-      { error: 'Nothing to update (provide markdown, first_comment and/or scheduled_at)' },
+      { error: 'Nothing to update (provide markdown, first_comment, image_url, and/or scheduled_at)' },
       400,
     );
   }

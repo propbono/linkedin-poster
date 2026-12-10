@@ -16,6 +16,16 @@ export interface Post {
   char_count: number;
   has_link_card: boolean;
   link_url: string | null;
+  /**
+   * Source image for the post (absolute http(s) URL), or null for a text/link
+   * post. LinkedIn's `feedshare-image` path attaches at most one image, and a
+   * post with an image never carries a link card (see `RenderResult`).
+   */
+  image_url: string | null;
+  /** R2 key of the downloaded binary once it has been stored (null before). */
+  image_r2_key: string | null;
+  /** LinkedIn digitalmedia asset URN from the upload registration (null before). */
+  linkedin_asset_urn: string | null;
   author_urn: string | null;
   scheduled_at: string;
   status: PostStatus;
@@ -44,6 +54,24 @@ export interface CreatePostInput {
   scheduled_at: string;
   /** Optional Markdown for the first comment (posted right after the share). */
   first_comment?: string | null;
+  /**
+   * Optional image URL for a post whose Markdown body has no image reference.
+   * Input-only transport; the worker resolves it against the body and persists
+   * the result on the created post's `image_url`. LinkedIn attaches at most one
+   * image, so a body reference plus this field is rejected as ambiguous.
+   */
+  image_url?: string;
+}
+
+/**
+ * An image reference extracted from a Markdown body.
+ *
+ * Deliberately carries the URL only: LinkedIn's `feedshare-image` path has no
+ * reliable alt-text field, so nothing here claims one.
+ */
+export interface ImageAttachment {
+  /** Image location as written in the Markdown (`https://…`). */
+  url: string;
 }
 
 /** A single post parsed out of an uploaded Markdown file. */
@@ -56,6 +84,8 @@ export interface MarkdownPostDraft {
   scheduled_at?: string;
   /** Optional first-comment Markdown from frontmatter (`first_comment`). */
   first_comment?: string;
+  /** Optional image URL from frontmatter (`image`, `image_url`, `imageUrl` or `picture`). */
+  image?: string;
 }
 
 /** Result of rendering one Markdown source to LinkedIn plain text. */
@@ -64,12 +94,20 @@ export interface RenderResult {
   text: string;
   /** Character count (Unicode code points), matching LinkedIn's 3,000-char limit. */
   char_count: number;
-  /** All URLs found in the source, in order. */
+  /** All non-image URLs found in the source, in order. */
   urls: string[];
-  /** True when the post contains exactly one URL (eligible for a link card). */
+  /** True when the post contains exactly one URL and no image (link card). */
   has_link_card: boolean;
   /** The single URL to use for the link card, if has_link_card. */
   link_url: string | null;
+  /** Image references found in the source, in order. LinkedIn attaches at most one. */
+  images: ImageAttachment[];
+  /**
+   * The URL that *would* have been a link card but was dropped because the post
+   * also carries an image. `shareContent` cannot hold both a link card and
+   * media, and media wins (see README). Null when nothing was dropped.
+   */
+  dropped_link_url: string | null;
 }
 
 export const LINKEDIN_MAX_CHARS = 3000;
