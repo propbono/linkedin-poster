@@ -1,5 +1,6 @@
 import {
   DEFAULT_SETTINGS,
+  type FirstCommentStatus,
   type Post,
   type PostStatus,
   type Stats,
@@ -17,12 +18,30 @@ export const LOGIN_ATTEMPT_SCHEMA_STATEMENTS = [
 ];
 
 export const SCHEMA_STATEMENTS = [
-  'CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, markdown TEXT NOT NULL, rendered_text TEXT NOT NULL, char_count INTEGER NOT NULL, has_link_card INTEGER NOT NULL DEFAULT 0, link_url TEXT, author_urn TEXT, scheduled_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'PENDING\', linkedin_post_id TEXT, linkedin_post_urn TEXT, error_log TEXT, posted_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, markdown TEXT NOT NULL, rendered_text TEXT NOT NULL, char_count INTEGER NOT NULL, has_link_card INTEGER NOT NULL DEFAULT 0, link_url TEXT, author_urn TEXT, scheduled_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'PENDING\', linkedin_post_id TEXT, linkedin_post_urn TEXT, error_log TEXT, posted_at TEXT, first_comment TEXT, first_comment_text TEXT, first_comment_status TEXT, first_comment_error TEXT, first_comment_id TEXT, first_comment_posted_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
   'CREATE INDEX IF NOT EXISTS idx_posts_status_scheduled ON posts (status, scheduled_at)',
   'CREATE INDEX IF NOT EXISTS idx_posts_posted_at ON posts (posted_at)',
   'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS oauth_states (state TEXT PRIMARY KEY, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)',
   ...LOGIN_ATTEMPT_SCHEMA_STATEMENTS,
+];
+
+/**
+ * Additive column migrations for databases created before the column existed
+ * (a `CREATE TABLE IF NOT EXISTS` never alters an existing table). Authoritative
+ * copy: `migrations/0004_first_comment.sql`.
+ *
+ * SQLite has no `ADD COLUMN IF NOT EXISTS`, so `Repo.init()` reads the live
+ * schema (`PRAGMA table_info(posts)`) and only runs the ALTER for a column
+ * that is actually missing. Never make these destructive.
+ */
+export const POST_COLUMN_MIGRATIONS = [
+  'ALTER TABLE posts ADD COLUMN first_comment TEXT',
+  'ALTER TABLE posts ADD COLUMN first_comment_text TEXT',
+  'ALTER TABLE posts ADD COLUMN first_comment_status TEXT',
+  'ALTER TABLE posts ADD COLUMN first_comment_error TEXT',
+  'ALTER TABLE posts ADD COLUMN first_comment_id TEXT',
+  'ALTER TABLE posts ADD COLUMN first_comment_posted_at TEXT',
 ];
 
 interface PostRow {
@@ -39,6 +58,12 @@ interface PostRow {
   linkedin_post_urn: string | null;
   error_log: string | null;
   posted_at: string | null;
+  first_comment: string | null;
+  first_comment_text: string | null;
+  first_comment_status: FirstCommentStatus | null;
+  first_comment_error: string | null;
+  first_comment_id: string | null;
+  first_comment_posted_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -58,6 +83,12 @@ function rowToPost(r: PostRow): Post {
     linkedin_post_urn: r.linkedin_post_urn,
     error_log: r.error_log,
     posted_at: r.posted_at,
+    first_comment: r.first_comment ?? null,
+    first_comment_text: r.first_comment_text ?? null,
+    first_comment_status: r.first_comment_status ?? null,
+    first_comment_error: r.first_comment_error ?? null,
+    first_comment_id: r.first_comment_id ?? null,
+    first_comment_posted_at: r.first_comment_posted_at ?? null,
     created_at: r.created_at,
     updated_at: r.updated_at,
   };
@@ -71,6 +102,10 @@ export interface CreatePostData {
   link_url: string | null;
   author_urn: string | null;
   scheduled_at: string;
+  /** Raw first-comment Markdown (null = post without a comment). */
+  first_comment: string | null;
+  /** The exact comment text posted right after the share (null = no comment). */
+  first_comment_text: string | null;
 }
 
 /** Small typed repository over the D1 database. */
@@ -79,6 +114,19 @@ export class Repo {
 
   async init(): Promise<void> {
     for (const stmt of SCHEMA_STATEMENTS) {
+      await this.db.prepare(stmt).run();
+    }
+    await this.applyMissingPostColumns();
+  }
+
+  private async applyMissingPostColumns(): Promise<void> {
+    const tableInfo = await this.db
+      .prepare('PRAGMA table_info(posts)')
+      .all<{ name: string }>();
+    const existing = new Set((tableInfo.results ?? []).map((row) => row.name));
+    for (const stmt of POST_COLUMN_MIGRATIONS) {
+      const column = /ADD COLUMN\s+(\w+)/i.exec(stmt)?.[1];
+      if (column && existing.has(column)) continue;
       await this.db.prepare(stmt).run();
     }
   }
@@ -92,8 +140,8 @@ export class Repo {
       .prepare(
         `INSERT INTO posts
           (id, markdown, rendered_text, char_count, has_link_card, link_url, author_urn,
-           scheduled_at, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)`,
+           scheduled_at, status, first_comment, first_comment_text, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -104,6 +152,8 @@ export class Repo {
         data.link_url,
         data.author_urn,
         data.scheduled_at,
+        data.first_comment ?? null,
+        data.first_comment_text ?? null,
         now,
         now,
       )
@@ -170,12 +220,17 @@ export class Repo {
     const link_url = data.link_url === undefined ? existing.link_url : data.link_url;
     const scheduled_at = data.scheduled_at ?? existing.scheduled_at;
     const author_urn = data.author_urn === undefined ? existing.author_urn : data.author_urn;
+    const first_comment =
+      data.first_comment === undefined ? existing.first_comment : data.first_comment;
+    const first_comment_text =
+      data.first_comment_text === undefined ? existing.first_comment_text : data.first_comment_text;
 
     await this.db
       .prepare(
         `UPDATE posts
          SET markdown = ?, rendered_text = ?, char_count = ?, has_link_card = ?, link_url = ?,
-             scheduled_at = ?, author_urn = ?, updated_at = ?
+             scheduled_at = ?, author_urn = ?, first_comment = ?, first_comment_text = ?,
+             updated_at = ?
          WHERE id = ?`,
       )
       .bind(
@@ -186,6 +241,8 @@ export class Repo {
         link_url,
         scheduled_at,
         author_urn,
+        first_comment,
+        first_comment_text,
         now,
         id,
       )
@@ -222,6 +279,39 @@ export class Repo {
          WHERE id = ?`,
       )
       .bind(linkedinPostId, urn, atISO, atISO, id)
+      .run();
+  }
+
+  /**
+   * Record a successful first comment. Only the `first_comment_*` columns are
+   * touched, so the post's published state cannot be affected.
+   */
+  async markCommentPosted(id: string, commentId: string | null, atISO: string): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE posts
+         SET first_comment_status = 'POSTED', first_comment_error = NULL, first_comment_id = ?,
+             first_comment_posted_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(commentId, atISO, atISO, id)
+      .run();
+  }
+
+  /**
+   * Record a failed first comment. Deliberately scoped to POSTED rows and to the
+   * `first_comment_*` columns: a comment failure must never change `status`
+   * (that would let the scheduler republish the share) or `error_log`.
+   */
+  async markCommentFailed(id: string, error: string): Promise<void> {
+    const now = new Date().toISOString();
+    await this.db
+      .prepare(
+        `UPDATE posts
+         SET first_comment_status = 'FAILED', first_comment_error = ?, updated_at = ?
+         WHERE id = ? AND status = 'POSTED'`,
+      )
+      .bind(error, now, id)
       .run();
   }
 

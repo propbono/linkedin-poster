@@ -1,6 +1,13 @@
 /** LinkedIn post lifecycle status. */
 export type PostStatus = 'PENDING' | 'POSTED' | 'FAILED' | 'AUTH_NEEDED';
 
+/**
+ * Outcome of the optional first comment, tracked **separately** from
+ * `Post.status` so a failed comment can never make a published post look failed.
+ * `null` means no comment was requested (or it has not been attempted yet).
+ */
+export type FirstCommentStatus = 'POSTED' | 'FAILED';
+
 /** A queued post as stored in D1. */
 export interface Post {
   id: string;
@@ -16,6 +23,17 @@ export interface Post {
   linkedin_post_urn: string | null;
   error_log: string | null;
   posted_at: string | null;
+  /** Raw Markdown of the optional first comment (null = no comment). */
+  first_comment: string | null;
+  /** The exact plain text posted as the comment (rendered once, at create/update time). */
+  first_comment_text: string | null;
+  /** Comment outcome only — independent of `status`. */
+  first_comment_status: FirstCommentStatus | null;
+  /** Comment failure message only — independent of `error_log`. */
+  first_comment_error: string | null;
+  /** `x-restli-id` of the created comment, once posted. */
+  first_comment_id: string | null;
+  first_comment_posted_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -24,6 +42,8 @@ export interface Post {
 export interface CreatePostInput {
   markdown: string;
   scheduled_at: string;
+  /** Optional Markdown for the first comment (posted right after the share). */
+  first_comment?: string | null;
 }
 
 /** A single post parsed out of an uploaded Markdown file. */
@@ -34,6 +54,8 @@ export interface MarkdownPostDraft {
   frontmatter: Record<string, string>;
   /** Optional scheduled_at from frontmatter (`scheduled_at` or `scheduledAt`). */
   scheduled_at?: string;
+  /** Optional first-comment Markdown from frontmatter (`first_comment`). */
+  first_comment?: string;
 }
 
 /** Result of rendering one Markdown source to LinkedIn plain text. */
@@ -51,6 +73,9 @@ export interface RenderResult {
 }
 
 export const LINKEDIN_MAX_CHARS = 3000;
+
+/** LinkedIn caps a comment's text at 1,250 characters (v2 socialActions comments). */
+export const LINKEDIN_MAX_COMMENT_CHARS = 1250;
 
 export type AIProvider = 'deepseek' | 'ollama';
 

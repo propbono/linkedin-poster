@@ -34,6 +34,23 @@ export function PostList({ posts, onEdit, onRemove, showError }: Props) {
             {showError && post.error_log && (
               <div className="post-meta error-text">{post.error_log}</div>
             )}
+            {post.first_comment_text && (
+              <div className="post-meta">
+                first comment:{' '}
+                {post.first_comment_status === 'POSTED'
+                  ? 'posted'
+                  : post.first_comment_status === 'FAILED'
+                    ? 'failed'
+                    : 'waiting for this post to publish'}
+                {post.first_comment_status === 'POSTED' && post.first_comment_posted_at
+                  ? ` ${formatDate(post.first_comment_posted_at)}`
+                  : ''}
+              </div>
+            )}
+            {/* A comment failure is its own error: the post itself still published. */}
+            {post.first_comment_error && (
+              <div className="post-meta error-text">first comment: {post.first_comment_error}</div>
+            )}
           </div>
           {(onEdit || onRemove) && post.status !== 'POSTED' && (
             <div className="actions">

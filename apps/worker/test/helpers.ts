@@ -91,10 +91,165 @@ export function createMemoryDB(): D1Database & { loginAttempts: Map<string, Logi
   return db as unknown as D1Database & { loginAttempts: Map<string, LoginAttemptRow> };
 }
 
+/** Every column of the `posts` table the tests care about, plus room to grow. */
+export type FakePostRow = Record<string, unknown> & { id: string };
+
+function unquote(token: string): unknown {
+  const t = token.trim();
+  if (/^NULL$/i.test(t)) return null;
+  if (/^'(.*)'$/s.test(t)) return /^'(.*)'$/s.exec(t)![1]!;
+  if (/^-?\d+$/.test(t)) return Number(t);
+  return t;
+}
+
+/** Split a SQL fragment on commas that are not inside quotes. */
+function splitSqlList(fragment: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let inQuote = false;
+  for (const ch of fragment) {
+    if (ch === "'") inQuote = !inQuote;
+    if (ch === ',' && !inQuote) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim() !== '') parts.push(current);
+  return parts.map((p) => p.trim());
+}
+
+/** Substitute `?` placeholders in a VALUES list, keeping literal tokens. */
+function parseValues(fragment: string, binds: unknown[], start: number): { values: unknown[]; next: number } {
+  const values: unknown[] = [];
+  let b = start;
+  for (const token of splitSqlList(fragment)) {
+    if (token === '?') values.push(binds[b++]);
+    else values.push(unquote(token));
+  }
+  return { values, next: b };
+}
+
+/**
+ * In-memory D1 stand-in with a real `posts` table and `settings` store.
+ *
+ * Models exactly the statements `src/db.ts` issues for the post lifecycle (the
+ * scheduler path plus create/read/update), so publishing, first-comment and
+ * failure-isolation behaviour can be tested without workerd. Anything else is a
+ * successful no-op.
+ */
+export function createPostDB(
+  seed: FakePostRow[] = [],
+  settings: Record<string, string> = {},
+): D1Database & { posts: Map<string, FakePostRow>; settings: Map<string, string> } {
+  const posts = new Map<string, FakePostRow>(seed.map((row) => [row.id, { ...row }]));
+  const settingsMap = new Map<string, string>(Object.entries(settings));
+  const ok = { success: true, meta: {}, results: [] };
+
+  const selectRows = (sql: string, binds: unknown[]): FakePostRow[] => {
+    let rows = [...posts.values()];
+    if (/status\s*=\s*'PENDING'/i.test(sql)) rows = rows.filter((r) => r['status'] === 'PENDING');
+    if (/status\s*=\s*'POSTED'/i.test(sql)) rows = rows.filter((r) => r['status'] === 'POSTED');
+    if (/scheduled_at\s*<=\s*\?/i.test(sql)) {
+      const cutoff = String(binds[0]);
+      rows = rows.filter((r) => String(r['scheduled_at']) <= cutoff);
+    }
+    if (/WHERE id = \?/i.test(sql)) rows = rows.filter((r) => r['id'] === String(binds[0]));
+    if (/substr\(posted_at, 1, 10\) = \?/i.test(sql)) {
+      const day = String(binds[0]);
+      rows = rows.filter((r) => String(r['posted_at'] ?? '').slice(0, 10) === day);
+    }
+    return rows.sort((a, b) => String(a['scheduled_at']).localeCompare(String(b['scheduled_at'])));
+  };
+
+  const applyUpdate = (sql: string, binds: unknown[]): number => {
+    const parts = /SET\s+([\s\S]*?)\s+WHERE\s+([\s\S]*)$/i.exec(sql);
+    if (!parts) return 0;
+    const updates: Record<string, unknown> = {};
+    let b = 0;
+    for (const assignment of splitSqlList(parts[1]!)) {
+      const [column, rawValue] = assignment.split('=').map((s) => s.trim()) as [string, string];
+      updates[column] = rawValue === '?' ? binds[b++] : unquote(rawValue);
+    }
+    const whereId = /id = \?/i.test(parts[2]!);
+    const id = whereId ? String(binds[b++]) : null;
+    const whereStatus = /status\s*=\s*'([^']*)'/i.exec(parts[2]!)?.[1];
+
+    let changed = 0;
+    for (const row of posts.values()) {
+      if (id !== null && row['id'] !== id) continue;
+      if (whereStatus !== undefined && row['status'] !== whereStatus) continue;
+      Object.assign(row, updates);
+      changed++;
+    }
+    return changed;
+  };
+
+  const db = {
+    posts,
+    settings: settingsMap,
+    prepare(sql: string) {
+      let binds: unknown[] = [];
+      const statement = {
+        bind(...values: unknown[]) {
+          binds = values;
+          return statement;
+        },
+        async run() {
+          if (/INSERT INTO posts/i.test(sql)) {
+            const columns = /INSERT INTO posts\s*\(([\s\S]*?)\)/i.exec(sql);
+            const values = /VALUES\s*\(([\s\S]*?)\)/i.exec(sql);
+            if (columns && values) {
+              const { values: parsed } = parseValues(values[1]!, binds, 0);
+              const cols = splitSqlList(columns[1]!).map((c) => c.replace(/\s+/g, ''));
+              const row: FakePostRow = { id: '' };
+              cols.forEach((col, i) => {
+                row[col] = parsed[i];
+              });
+              posts.set(String(row['id']), row);
+            }
+            return ok;
+          }
+          if (/UPDATE posts/i.test(sql)) {
+            applyUpdate(sql, binds);
+            return ok;
+          }
+          if (/INSERT INTO settings/i.test(sql)) {
+            settingsMap.set(String(binds[0]), String(binds[1]));
+            return ok;
+          }
+          // CREATE TABLE / CREATE INDEX / ALTER TABLE / DELETE.
+          return ok;
+        },
+        async all() {
+          if (/FROM posts/i.test(sql)) return { ...ok, results: selectRows(sql, binds) };
+          return ok;
+        },
+        async first() {
+          if (/FROM settings/i.test(sql)) {
+            const value = settingsMap.get(String(binds[0]));
+            return value === undefined ? null : { value };
+          }
+          if (/FROM posts/i.test(sql)) {
+            if (/COUNT\(\*\)/i.test(sql)) return { c: selectRows(sql, binds).length };
+            return selectRows(sql, binds)[0] ?? null;
+          }
+          return /COUNT\(\*\)/i.test(sql) ? { c: 0 } : null;
+        },
+      };
+      return statement;
+    },
+  };
+  return db as unknown as D1Database & {
+    posts: Map<string, FakePostRow>;
+    settings: Map<string, string>;
+  };
+}
+
 export interface TestEnvOverrides {
   [key: string]: unknown;
 }
-
 /** A fully gated production-ish env; override per test. */
 export function makeEnv(overrides: TestEnvOverrides = {}): Env {
   return {

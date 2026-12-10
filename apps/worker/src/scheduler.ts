@@ -1,6 +1,6 @@
 import type { Env } from './env';
 import { Repo } from './db';
-import { createUgcPost } from './linkedin';
+import { createComment, createUgcPost } from './linkedin';
 import { decryptToken } from './crypto';
 
 export interface AuthState {
@@ -42,6 +42,10 @@ export interface SchedulerResult {
   failed: number;
   authNeeded: number;
   skipped: number;
+  /** First comments published (subset of `posted`). */
+  commentsPosted: number;
+  /** First comments that failed after a successful publish. Never counted as `failed`. */
+  commentsFailed: number;
 }
 
 /**
@@ -53,7 +57,14 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
   await repo.init();
 
   const due = await repo.getDuePosts(now.toISOString());
-  const result: SchedulerResult = { posted: 0, failed: 0, authNeeded: 0, skipped: 0 };
+  const result: SchedulerResult = {
+    posted: 0,
+    failed: 0,
+    authNeeded: 0,
+    skipped: 0,
+    commentsPosted: 0,
+    commentsFailed: 0,
+  };
   if (due.length === 0) return result;
 
   const cap = Number(env.DEFAULT_DAILY_CAP || '5');
@@ -73,6 +84,10 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
       result.authNeeded++;
       continue;
     }
+    // Publish the share. Everything here is the pre-existing publish path — the
+    // first comment deliberately lives OUTSIDE this try/catch so its failure can
+    // never reach the FAILED/AUTH_NEEDED branches below.
+    let postUrn: string;
     try {
       const { urn } = await createUgcPost(
         auth.accessToken,
@@ -80,6 +95,7 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
         post.rendered_text,
         post.link_url,
       );
+      postUrn = urn;
       await repo.markPosted(post.id, urn, urn, now.toISOString());
       result.posted++;
     } catch (err) {
@@ -90,6 +106,31 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
       } else {
         await repo.setStatus(post.id, 'FAILED', (err as Error).message);
         result.failed++;
+      }
+      continue;
+    }
+
+    // First comment (optional). The post is already durably POSTED, so this block
+    // may only ever write `first_comment_*` columns: no status change, no
+    // republish, no retry of the share. A comment failure is recorded on the post
+    // and the scheduler moves on.
+    if (post.first_comment_text) {
+      try {
+        const comment = await createComment(
+          auth.accessToken,
+          auth.personUrn,
+          postUrn,
+          post.first_comment_text,
+        );
+        await repo.markCommentPosted(post.id, comment.id || null, now.toISOString());
+        result.commentsPosted++;
+      } catch (err) {
+        result.commentsFailed++;
+        // Best-effort: if D1 also fails here the post still stays POSTED, which
+        // is the invariant that matters.
+        await repo
+          .markCommentFailed(post.id, (err as Error).message)
+          .catch(() => undefined);
       }
     }
   }

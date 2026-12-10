@@ -133,6 +133,11 @@ export interface ParseDraft {
   has_link_card: boolean;
   link_url: string | null;
   too_long: boolean;
+  /** Optional first-comment Markdown from frontmatter. */
+  first_comment: string | null;
+  /** That comment rendered to the exact plain text that will be posted. */
+  first_comment_text: string | null;
+  first_comment_too_long: boolean;
   frontmatter: Record<string, string>;
 }
 
@@ -150,7 +155,10 @@ export function createPosts(posts: CreatePostInput[]) {
   });
 }
 
-export function updatePost(id: string, patch: { markdown?: string; scheduled_at?: string }) {
+export function updatePost(
+  id: string,
+  patch: { markdown?: string; scheduled_at?: string; first_comment?: string | null },
+) {
   return request<{ post: Post }>(`/api/posts/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(patch),

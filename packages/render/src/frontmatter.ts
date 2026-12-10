@@ -70,6 +70,19 @@ export function extractScheduledAt(frontmatter: Record<string, string>): string 
 }
 
 /**
+ * Normalize the optional first comment from frontmatter (`first_comment` or
+ * `firstComment`). `\n` escapes are expanded so a single-line frontmatter
+ * value can carry a multi-line comment. Returns `undefined` when the key is
+ * absent or blank (no comment).
+ */
+export function extractFirstComment(frontmatter: Record<string, string>): string | undefined {
+  const raw = frontmatter['first_comment'] ?? frontmatter['firstComment'];
+  if (raw === undefined) return undefined;
+  const text = raw.replace(/\\n/g, '\n').trim();
+  return text === '' ? undefined : text;
+}
+
+/**
  * Split one Markdown file into one or more posts.
  *
  * Posts are separated by a horizontal rule (`---` on its own line). Each
@@ -124,6 +137,7 @@ export function splitMarkdownFile(content: string): MarkdownFileResult {
       markdown,
       frontmatter,
       scheduled_at: extractScheduledAt(frontmatter),
+      first_comment: extractFirstComment(frontmatter),
     });
   }
 

@@ -1,6 +1,6 @@
 # LinkedIn Poster — Status
 
-Snapshot as of 2026-10-29.
+Snapshot as of 2026-12-09.
 
 ## Implemented (in local main, verified)
 
@@ -18,6 +18,9 @@ Snapshot as of 2026-10-29.
 12. **Access control** — single-operator auth gate: operator password → 30-day session
     token for the browser, `AGENT_TOKEN` for `/api/agent/*`, explicit CORS allowlist,
     per-IP login throttle, fail-closed when secrets are missing
+13. **First comment** — optional per-post comment published right after the share
+    (`POST /v2/socialActions/{urn}/comments`); separate comment status/error so a
+    failed comment never fails or republishes the post
 
 ## Implemented, needs one-time setup to use
 
@@ -29,13 +32,12 @@ Snapshot as of 2026-10-29.
 
 ## Still pending (future features)
 
-1. First-comment scheduling
-2. Recurring posts
-3. Threads (split one post into a series)
-4. Hashtag suggestions
-5. AI post ideas (generate a batch from a topic)
-6. RSS / notes → drafts
-7. PDF carousels
+1. Recurring posts
+2. Threads (split one post into a series)
+3. Hashtag suggestions
+4. AI post ideas (generate a batch from a topic)
+5. RSS / notes → drafts
+6. PDF carousels
 
 ## Pending infrastructure / decisions
 
