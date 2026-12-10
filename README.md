@@ -1,8 +1,67 @@
 # LinkedIn Poster
 
-Personal LinkedIn post automation for a single user, at $0. Write posts in
-Markdown, schedule them far ahead, and let a free Cloudflare Workers cron
-publish them automatically — with a local AI assistant to draft and edit.
+Markdown-first composing and scheduling for a single LinkedIn account. Write
+posts in Markdown files, preview the exact plain text LinkedIn will receive,
+schedule them far ahead, and let a Cloudflare Workers cron publish them. A
+pluggable AI provider can draft and edit, and a CLI/HTTP API lets a script or
+agent queue posts the same way. Runs on Cloudflare's free tier, so it costs $0
+to self-host for one person.
+
+## Quickstart
+
+**Bring your own credentials.** The project ships no shared credentials and
+operates no hosted service. You create your own LinkedIn developer app and
+supply your own `LINKEDIN_CLIENT_ID` and `LINKEDIN_CLIENT_SECRET` (plus your own
+Cloudflare account if you deploy). Nothing here talks to a server run by the
+project's authors; there is no sign-up, no proxy and no default API keys.
+
+Run it locally (Node 20+, pnpm 10, no Cloudflare account or LinkedIn app needed
+for the UI to start):
+
+```bash
+pnpm install
+cp apps/worker/.dev.vars.example apps/worker/.dev.vars   # fill in secrets as needed
+pnpm dev
+```
+
+- Web UI: http://localhost:5173
+- Worker API: http://localhost:8787 (`GET /health`)
+
+Composing, scheduling and the preview all work at this point. Actually posting
+to LinkedIn requires your own app credentials and a redirect URI — see
+[LinkedIn setup](#linkedin-setup-once-before-real-posting).
+
+Going live on your own Cloudflare account is a separate, one-time runbook:
+[Deploying to production](#deploying-to-production). The sections below cover
+prior art and scope first, then the full runbook and the internals.
+
+## Prior art / why this exists
+
+The closest tools are [Postiz](https://github.com/gitroomhq/postiz-app) (open
+source, AGPL, multi-network scheduling) and
+[Typefully](https://typefully.com/) (polished writing and scheduling for X and
+LinkedIn), and LinkedIn itself ships a free native scheduler in the composer.
+All of them are good at what they do, and if you want a rich-text editor and a
+hosted dashboard, use one of them.
+
+The gap this fills is narrower: Postiz deliberately has no Markdown editor for
+LinkedIn, and Typefully does not let you edit the Markdown source. Here the
+source of truth is a Markdown file — under version control, diffable, editable
+in whatever editor you already use — and the app's only job is to render that
+Markdown to the exact plain text LinkedIn accepts and publish it on schedule.
+That is the whole idea; it is not a claim that this is a better scheduler.
+
+## What this is / what it isn't
+
+- **Single-operator, self-hosted, by design.** One password, one LinkedIn
+  account, one deployment. There are no users, roles or session tables.
+- **Not multi-tenant.** Running it for a second person means a second
+  deployment.
+- **Not a SaaS.** There is no hosted instance and no shared credentials.
+- **No engagement analytics.** Likes, impressions and reach are not available
+  through LinkedIn's self-serve API, so they are not shown.
+- **No engagement automation.** No auto-DM, no auto-comment, no auto-connect.
+  The app posts the posts you schedule and nothing else.
 
 ## Monorepo layout
 
@@ -551,3 +610,16 @@ pnpm typecheck   # turbo run typecheck        (all packages)
 pnpm test        # turbo run test             (render + worker + web tests)
 pnpm dev         # render watch + wrangler dev + vite dev
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the tests and checks, and
+what a pull request is expected to look like.
+
+## License
+
+Licensed under the **GNU Affero General Public License v3.0 or later**
+(`AGPL-3.0-or-later`) — see [LICENSE](LICENSE) for the full text.
+
+If you run a modified version of this app as a network service, section 13 of
+the AGPL requires you to offer its users the corresponding source.
