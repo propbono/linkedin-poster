@@ -68,13 +68,27 @@ export function Compose() {
   const commentOverLimit = renderedComment.char_count > LINKEDIN_MAX_COMMENT_CHARS;
   const firstCommentOrNull = firstComment.trim() === '' ? null : firstComment;
   const tooManyImages = rendered.images.length > 1;
+  const postBodyHasImage = useMemo(
+    () => renderMarkdown(postQuery.data?.markdown ?? '').images.length > 0,
+    [postQuery.data?.markdown],
+  );
 
   const saveMutation = useMutation({
     mutationFn: async () => {
       const scheduled_at = fromLocalInput(scheduleLocal);
       if (!scheduled_at) throw new Error('Pick a valid schedule time');
       if (editing) {
-        await updatePost(postId!, { markdown, scheduled_at, first_comment: firstCommentOrNull });
+        const patch: { markdown: string; scheduled_at: string; first_comment?: string | null; image_url?: string | null } = {
+          markdown,
+          scheduled_at,
+          first_comment: firstCommentOrNull,
+        };
+        if (!postBodyHasImage) {
+          patch.image_url = postQuery.data?.image_url ?? null;
+        } else if (rendered.images.length === 0) {
+          patch.image_url = null;
+        }
+        await updatePost(postId!, patch);
       } else {
         await createPosts([{ markdown, scheduled_at, first_comment: firstCommentOrNull }]);
       }
@@ -112,7 +126,7 @@ export function Compose() {
           markdown: d.draft.markdown,
           scheduled_at: fromLocalInput(d.scheduleLocal),
           first_comment: d.draft.first_comment ?? null,
-          image_url: d.draft.image_url ?? undefined,
+          image_url: d.draft.frontmatter_image ?? undefined,
         }))
         .filter((p) => p.scheduled_at !== '');
       if (posts.length === 0) throw new Error('At least one draft needs a schedule time');
@@ -236,7 +250,7 @@ export function Compose() {
 
         <div className="card">
           <h2>LinkedIn preview (exact text)</h2>
-          <Preview markdown={markdown} />
+          <Preview markdown={markdown} imageUrl={editing ? postQuery.data?.image_url : undefined} />
         </div>
       </div>
 

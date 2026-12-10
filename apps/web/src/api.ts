@@ -136,6 +136,8 @@ export interface ParseDraft {
   images: { url: string }[];
   /** The image this post would attach (body reference, else frontmatter `image`). */
   image_url: string | null;
+  /** The raw frontmatter image (`image`/`image_url`/`imageUrl`/`picture`), if any. */
+  frontmatter_image: string | null;
   /** Set when the image references cannot be attached (e.g. more than one). */
   image_error: string | null;
   too_long: boolean;
@@ -163,7 +165,7 @@ export function createPosts(posts: CreatePostInput[]) {
 
 export function updatePost(
   id: string,
-  patch: { markdown?: string; scheduled_at?: string; first_comment?: string | null },
+  patch: { markdown?: string; scheduled_at?: string; first_comment?: string | null; image_url?: string | null },
 ) {
   return request<{ post: Post }>(`/api/posts/${id}`, {
     method: 'PATCH',

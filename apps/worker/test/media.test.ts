@@ -438,6 +438,45 @@ describe('loadImageBinary', () => {
     expect(bucket.objects.size).toBe(0);
   });
 
+  it('rejects early when Content-Length already exceeds the cap', async () => {
+    const bucket = createFakeBucket();
+    stubFetch(() =>
+      new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: { 'Content-Type': 'image/png', 'Content-Length': String(MAX_IMAGE_BYTES + 1) },
+      }),
+    );
+    const err = (await loadImageBinary(envWith(bucket), 'post-cl', IMAGE_URL).catch(
+      (e: unknown) => e,
+    )) as MediaError;
+    expect(err.step).toBe('fetch');
+    expect(err.message).toContain('the limit is');
+    expect(err.message).toContain(String(MAX_IMAGE_BYTES + 1));
+    expect(bucket.objects.size).toBe(0);
+  });
+
+  it('streams and aborts once the accumulated size crosses the cap', async () => {
+    const bucket = createFakeBucket();
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    stubFetch(() => new Response(body, { status: 200, headers: { 'Content-Type': 'image/png' } }));
+    const err = (await loadImageBinary(envWith(bucket), 'post-stream', IMAGE_URL).catch(
+      (e: unknown) => e,
+    )) as MediaError;
+    expect(err.step).toBe('fetch');
+    expect(err.message).toContain('the limit is');
+    expect(bucket.objects.size).toBe(0);
+    expect(cancelled).toBe(true);
+  });
+
   it('re-downloads when the persisted key is missing instead of serving a stale cached binary', async () => {
     const bucket = createFakeBucket();
     const imageA = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);

@@ -8,10 +8,16 @@ import { renderMarkdown, LINKEDIN_MAX_CHARS } from '@linkedin-poster/render';
  * text is not previewed as a caption because LinkedIn's image path has no
  * reliable alt-text field.
  */
-export function Preview({ markdown }: { markdown: string }) {
+export function Preview({
+  markdown,
+  imageUrl,
+}: {
+  markdown: string;
+  imageUrl?: string | null;
+}) {
   const rendered = renderMarkdown(markdown);
   const over = rendered.char_count > LINKEDIN_MAX_CHARS;
-  const image = rendered.images[0];
+  const image = rendered.images[0] ?? (imageUrl ? { url: imageUrl } : undefined);
   const extraImages = rendered.images.length - 1;
 
   return (

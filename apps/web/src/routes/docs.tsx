@@ -155,6 +155,7 @@ const parseRes = `{
       "link_url": "https://example.com/docs",
       "images": [ { "url": "https://example.com/hero.png" } ],
       "image_url": "https://example.com/hero.png",
+      "frontmatter_image": null,
       "image_error": null,
       "too_long": false,
       "first_comment": "The link: https://example.com/a",
@@ -185,7 +186,7 @@ const agentPostsReq = `{
 
 const getPostsRes = `{ "posts": [ { "…": "full Post object" } ] }`;
 
-const patchReq = `{ "markdown": "# New text", "scheduled_at": "2026-12-02T10:00:00Z" }`;
+const patchReq = `{ "markdown": "# New text", "scheduled_at": "2026-12-02T10:00:00Z", "image_url": null }`;
 
 const patchRes = `{ "post": { "…": "full Post object" } }`;
 
@@ -565,7 +566,15 @@ export function Docs() {
         <Code>{getPostsRes}</Code>
 
         <H3>PATCH /api/posts/:id</H3>
-        <P>Update <code>markdown</code>, <code>first_comment</code> and/or <code>scheduled_at</code> (at least one required).</P>
+        <P>Update <code>markdown</code>, <code>first_comment</code>, <code>scheduled_at</code> and/or <code>image_url</code> (at least one required).</P>
+        <P>
+          <code>image_url</code> is optional and may be a string or <code>null</code>. A body image
+          reference in the new markdown wins; otherwise an explicit <code>image_url</code> wins
+          (<code>null</code> clears it). When markdown introduces no image and no explicit{' '}
+          <code>image_url</code> is supplied, the post's existing image is preserved — so a
+          schedule-only edit never silently drops an image. A body image plus a differing explicit{' '}
+          <code>image_url</code> is rejected as ambiguous.
+        </P>
         <P>Request:</P>
         <Code>{patchReq}</Code>
         <P>Response (409 if the post is already POSTED):</P>

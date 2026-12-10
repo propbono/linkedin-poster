@@ -85,16 +85,17 @@ function resolveImageUrl(
 ): { ok: true; image_url: string | null } | { ok: false; error: string } {
   const candidates = [...images.map((i) => i.url)];
   if (frontmatterImage) candidates.push(frontmatterImage);
+  const unique = [...new Set(candidates)];
 
-  if (candidates.length > 1) {
+  if (unique.length > 1) {
     return {
       ok: false,
       error:
-        `A post can attach one image, but ${candidates.length} were found (${candidates.join(', ')}). ` +
+        `A post can attach one image, but ${unique.length} were found (${unique.join(', ')}). ` +
         'Remove the extras (LinkedIn takes a single image per share).',
     };
   }
-  const url = candidates[0];
+  const url = unique[0];
   if (!url) return { ok: true, image_url: null };
   if (!/^https?:\/\//i.test(url)) {
     return {
@@ -471,6 +472,7 @@ app.post('/api/posts/parse', async (c) => {
       link_url: rendered.link_url,
       images: rendered.images,
       image_url: image.ok ? image.image_url : (p.image ?? rendered.images[0]?.url ?? null),
+      frontmatter_image: p.image ?? null,
       image_error: image.ok ? null : image.error,
       too_long: rendered.char_count > LINKEDIN_MAX_CHARS,
       first_comment: p.first_comment ?? null,
@@ -548,16 +550,50 @@ app.patch('/api/posts/:id', async (c) => {
   const body = await c.req.json().catch(() => null);
   if (!body || typeof body !== 'object') return c.json({ error: 'Invalid JSON body' }, 400);
 
+  const explicitImage = body['image_url'];
+  if (explicitImage !== undefined && explicitImage !== null && typeof explicitImage !== 'string') {
+    return c.json({ error: 'image_url must be a string or null' }, 400);
+  }
+
+  const existing = await repo.getPost(c.req.param('id'));
+  if (!existing) return c.json({ error: 'Post not found' }, 404);
+
   const updates: Partial<CreatePostData> = {};
   if (typeof body['markdown'] === 'string') {
-    const rendered = renderForPost(body['markdown']);
-    if (!rendered.ok) return c.json({ error: rendered.error }, 400);
+    const rendered = renderMarkdown(body['markdown']);
+    if (rendered.char_count === 0 && rendered.images.length === 0) {
+      return c.json({ error: 'Post is empty' }, 400);
+    }
+    if (rendered.char_count > LINKEDIN_MAX_CHARS) {
+      return c.json({ error: `Post is ${rendered.char_count} characters; LinkedIn allows ${LINKEDIN_MAX_CHARS}` }, 400);
+    }
+
+    let imageUrl: string | null;
+    if (rendered.images.length > 0) {
+      const image = resolveImageUrl(
+        rendered.images,
+        typeof explicitImage === 'string' ? explicitImage : undefined,
+      );
+      if (!image.ok) return c.json({ error: image.error }, 400);
+      imageUrl = image.image_url;
+    } else if (explicitImage !== undefined) {
+      const image = resolveImageUrl([], typeof explicitImage === 'string' ? explicitImage : undefined);
+      if (!image.ok) return c.json({ error: image.error }, 400);
+      imageUrl = image.image_url;
+    } else {
+      imageUrl = existing.image_url;
+    }
+
     updates.markdown = body['markdown'];
-    updates.rendered_text = rendered.out.rendered_text;
-    updates.char_count = rendered.out.char_count;
-    updates.has_link_card = rendered.out.has_link_card;
-    updates.link_url = rendered.out.link_url;
-    updates.image_url = rendered.out.image_url;
+    updates.rendered_text = rendered.text;
+    updates.char_count = rendered.char_count;
+    updates.has_link_card = rendered.has_link_card;
+    updates.link_url = rendered.link_url;
+    updates.image_url = imageUrl;
+  } else if (explicitImage !== undefined) {
+    const image = resolveImageUrl([], typeof explicitImage === 'string' ? explicitImage : undefined);
+    if (!image.ok) return c.json({ error: image.error }, 400);
+    updates.image_url = image.image_url;
   }
   if (body['scheduled_at'] !== undefined) {
     const err = validateScheduledAt(body['scheduled_at']);
@@ -572,7 +608,7 @@ app.patch('/api/posts/:id', async (c) => {
   }
   if (Object.keys(updates).length === 0) {
     return c.json(
-      { error: 'Nothing to update (provide markdown, first_comment and/or scheduled_at)' },
+      { error: 'Nothing to update (provide markdown, first_comment, image_url, and/or scheduled_at)' },
       400,
     );
   }

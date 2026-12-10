@@ -207,7 +207,11 @@ A post can attach **one image**. `![alt](https://…/x.png)` in the body, or
 `image: https://…/x.png` in a per-post frontmatter block (a Markdown file may
 use one or the other, not both). The JSON create endpoints (`POST /api/posts`
 and `POST /api/agent/posts`) also accept an optional per-post `image_url` string
-for a post whose Markdown body has no image reference. Publishing is three
+for a post whose Markdown body has no image reference. `PATCH /api/posts/:id`
+accepts an optional `image_url` (string or null): a body image reference wins,
+otherwise the explicit value wins (`null` clears it), and when neither is
+present the post's existing image is preserved — so a schedule-only edit never
+silently drops an image. Publishing is three
 LinkedIn calls, in this
 order (verified against the Share on LinkedIn guide —
 [learn.microsoft.com/linkedin/consumer/integrations/self-serve/share-on-linkedin](https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin)):
@@ -235,7 +239,7 @@ share) and `apps/worker/src/linkedin.ts` (the individual calls).
   cannot carry both and LinkedIn rejects the combination, so when a post has an
   image the link card is dropped (and reported, see above).
 - **One image per post.** Two or more references are rejected with an error at
-  create/upload time instead of being silently dropped.
+  create/edit/upload time instead of being silently dropped.
 - **No alt text.** The `feedshare-image` path has no reliable alt-text field, so
   alt text is not sent and is not claimed in the types, UI or docs.
 - **Failures are per step and never fake a publish:** a failed download, R2

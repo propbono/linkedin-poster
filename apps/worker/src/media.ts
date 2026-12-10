@@ -60,6 +60,54 @@ function normalizeContentType(raw: string | undefined): string {
 }
 
 /**
+ * Read a download into memory without ever buffering more than `maxBytes`:
+ * reject a declared `Content-Length` before reading, then stream the body and
+ * abort as soon as the accumulated size crosses the cap.
+ */
+async function readImageBytes(res: Response, imageUrl: string, maxBytes: number): Promise<Uint8Array> {
+  const declared = res.headers.get('content-length');
+  if (declared !== null) {
+    const n = Number(declared);
+    if (Number.isFinite(n) && n > maxBytes) {
+      throw new MediaError(
+        'fetch',
+        `Image ${imageUrl} is ${n} bytes; the limit is ${maxBytes} bytes. Resize it and retry.`,
+      );
+    }
+  }
+
+  const reader = res.body?.getReader();
+  if (!reader) {
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new MediaError(
+        'fetch',
+        `Image ${imageUrl} is ${total} bytes; the limit is ${maxBytes} bytes. Resize it and retry.`,
+      );
+    }
+    chunks.push(value);
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+/**
  * Read the binary from R2 when it is already there, otherwise download it from
  * `imageUrl` and store it in R2. Returns the bytes plus the R2 key they live at.
  */
@@ -114,15 +162,9 @@ export async function loadImageBinary(
     );
   }
 
-  const bytes = new Uint8Array(await res.arrayBuffer());
+  const bytes = await readImageBytes(res, imageUrl, MAX_IMAGE_BYTES);
   if (bytes.byteLength === 0) {
     throw new MediaError('fetch', `Image ${imageUrl} is empty (0 bytes).`);
-  }
-  if (bytes.byteLength > MAX_IMAGE_BYTES) {
-    throw new MediaError(
-      'fetch',
-      `Image ${imageUrl} is ${bytes.byteLength} bytes; the limit is ${MAX_IMAGE_BYTES} bytes. Resize it and retry.`,
-    );
   }
 
   try {
