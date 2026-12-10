@@ -1,6 +1,6 @@
 # LinkedIn Poster — Status
 
-Snapshot as of 2026-10-29.
+Snapshot as of 2026-12-09.
 
 ## Implemented (in local main, verified)
 

@@ -518,7 +518,7 @@ export function Docs() {
         <Code>{getPostsRes}</Code>
 
         <H3>PATCH /api/posts/:id</H3>
-        <P>Update <code>markdown</code> and/or <code>scheduled_at</code> (at least one required).</P>
+        <P>Update <code>markdown</code>, <code>first_comment</code> and/or <code>scheduled_at</code> (at least one required).</P>
         <P>Request:</P>
         <Code>{patchReq}</Code>
         <P>Response (409 if the post is already POSTED):</P>
