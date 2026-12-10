@@ -240,7 +240,7 @@ describe('runScheduler image path', () => {
 
     const result = await runScheduler(await makeEnv(db, bucket), NOW);
 
-    expect(result).toEqual({ posted: 1, failed: 0, authNeeded: 0, skipped: 0 });
+    expect(result).toEqual({ posted: 1, failed: 0, authNeeded: 0, skipped: 0, commentsPosted: 0, commentsFailed: 0 });
     expect(post.status).toBe('POSTED');
     expect(post.linkedin_asset_urn).toBe(ASSET_URN);
     expect(post.image_r2_key).toBe('posts/post-1/image');
@@ -269,7 +269,7 @@ describe('runScheduler image path', () => {
 
     const result = await runScheduler(await makeEnv(db, bucket), NOW);
 
-    expect(result).toEqual({ posted: 0, failed: 1, authNeeded: 0, skipped: 0 });
+    expect(result).toEqual({ posted: 0, failed: 1, authNeeded: 0, skipped: 0, commentsPosted: 0, commentsFailed: 0 });
     expect(post.status).toBe('FAILED');
     expect(post.error_log).toContain('LinkedIn image upload failed (500)');
     // Not published: no share id, no posted_at.
@@ -291,7 +291,7 @@ describe('runScheduler image path', () => {
 
     const result = await runScheduler(await makeEnv(db, bucket), NOW);
 
-    expect(result).toEqual({ posted: 0, failed: 0, authNeeded: 1, skipped: 0 });
+    expect(result).toEqual({ posted: 0, failed: 0, authNeeded: 1, skipped: 0, commentsPosted: 0, commentsFailed: 0 });
     expect(post.status).toBe('AUTH_NEEDED');
     expect(post.linkedin_post_id).toBeNull();
     // The binary was stored before LinkedIn refused the token.

@@ -108,6 +108,7 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
           onStoredImage: (r2Key) => repo.setPostImageKey(post.id, r2Key),
           onAssetRegistered: (assetUrn, r2Key) => repo.setPostAsset(post.id, assetUrn, r2Key),
         });
+        postUrn = res.urn;
         await repo.markPosted(post.id, res.id, res.urn, now.toISOString());
       } else {
         const { urn } = await createUgcPost(
