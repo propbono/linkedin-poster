@@ -304,7 +304,7 @@ const endpoints: EndpointRow[] = [
   { method: 'POST', path: '/api/posts', purpose: 'Create one or many posts from JSON.', auth: 'Session' },
   { method: 'POST', path: '/api/posts/parse', purpose: 'Parse a Markdown file and return rendered previews (no save).', auth: 'Session' },
   { method: 'POST', path: '/api/posts/upload', purpose: 'Parse a Markdown file and create the posts.', auth: 'Session' },
-  { method: 'PATCH', path: '/api/posts/:id', purpose: 'Update markdown, first_comment and/or scheduled_at (rejects POSTED posts, 409).', auth: 'Session' },
+  { method: 'PATCH', path: '/api/posts/:id', purpose: 'Update markdown, first_comment, scheduled_at and/or image_url (rejects POSTED posts, 409).', auth: 'Session' },
   { method: 'DELETE', path: '/api/posts/:id', purpose: 'Delete a post (rejects POSTED posts, 409).', auth: 'Session' },
   { method: 'GET', path: '/api/stats', purpose: 'Queue stats: pending/posted/failed/auth_needed + daily cap.', auth: 'Session' },
   { method: 'GET', path: '/api/settings', purpose: 'Read user settings.', auth: 'Session' },

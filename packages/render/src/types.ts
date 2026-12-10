@@ -84,7 +84,7 @@ export interface MarkdownPostDraft {
   scheduled_at?: string;
   /** Optional first-comment Markdown from frontmatter (`first_comment`). */
   first_comment?: string;
-  /** Optional image URL from frontmatter (`image`, `image_url` or `imageUrl`). */
+  /** Optional image URL from frontmatter (`image`, `image_url`, `imageUrl` or `picture`). */
   image?: string;
 }
 
