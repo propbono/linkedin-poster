@@ -141,7 +141,7 @@ async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<str
   const items: PostInput[] = Array.isArray(raw)
     ? (raw as PostInput[])
     : typeof body['markdown'] === 'string'
-      ? [{ markdown: body['markdown'], scheduled_at: body['scheduled_at'] }]
+      ? [{ markdown: body['markdown'], scheduled_at: body['scheduled_at'], first_comment: body['first_comment'] }]
       : [];
 
   if (items.length === 0) {

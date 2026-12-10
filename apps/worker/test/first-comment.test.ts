@@ -387,6 +387,27 @@ describe('POST /api/posts first_comment', () => {
     expect(body.posts[0]!.first_comment_text).toBe(renderMarkdown(comment).text);
   });
 
+  it('honours first_comment in the single-object shortcut form', async () => {
+    const db = createPostDB();
+    const env = makeEnv({ DB: db });
+    const comment = '# The link\n\nhttps://example.com/a';
+
+    const res = await apiCall(env, '/api/posts', {
+      method: 'POST',
+      body: JSON.stringify({
+        markdown: '# Body',
+        scheduled_at: '2026-12-01T09:00:00Z',
+        first_comment: comment,
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { posts: { first_comment: string; first_comment_text: string }[] };
+    expect(body.posts).toHaveLength(1);
+    expect(body.posts[0]!.first_comment).toBe(comment);
+    expect(body.posts[0]!.first_comment_text).toBe(renderMarkdown(comment).text);
+  });
+
   it('leaves both comment fields null when omitted', async () => {
     const db = createPostDB();
     const env = makeEnv({ DB: db });

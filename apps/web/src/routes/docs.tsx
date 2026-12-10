@@ -392,9 +392,8 @@ export function Docs() {
           </li>
           <li>
             <code>first_comment</code> — optional Markdown for one comment published
-            under the post right after it goes live (aliases <code>firstComment</code>,{' '}
-            <code>comment</code>). It is a single-line value; write <code>\n</code> for a
-            line break. Rendered by the same renderer as the body (so the preview is
+            under the post right after it goes live (alias <code>firstComment</code>).
+            It is a single-line value; write <code>\n</code> for a line break. Rendered by the same renderer as the body (so the preview is
             exact) and capped at LinkedIn's 1,250-character comment limit.
           </li>
           <li>

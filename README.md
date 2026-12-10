@@ -144,7 +144,7 @@ under the post** instead. Set it per post:
 
 - **Composer:** the “First comment (optional)” box under the schedule field. The
   rendered preview below it is exactly what will be posted.
-- **Frontmatter:** `first_comment: <Markdown>` (aliases `firstComment`, `comment`).
+- **Frontmatter:** `first_comment: <Markdown>` (alias `firstComment`).
   It is a single-line value, and `\n` writes a line break.
 - **HTTP:** `first_comment` on `POST /api/posts`, `POST /api/agent/posts` and
   `PATCH /api/posts/:id` (`null` clears it).

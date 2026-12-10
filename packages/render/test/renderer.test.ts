@@ -125,21 +125,32 @@ describe('splitMarkdownFile', () => {
     expect(result.posts[1]!.first_comment).toBeUndefined();
   });
 
-  it('accepts firstComment/comment aliases and expands \\n escapes', () => {
+  it('accepts the firstComment alias and expands \\n escapes', () => {
     const file = [
       '---',
-      'comment: Line one\\nLine two',
+      'firstComment: Line one\\nLine two',
       '---',
       'Body',
       '---',
       '---',
-      'firstComment:   ',      '---',
+      'first_comment:   ',      '---',
       'Body two',
     ].join('\n');
     const result = splitMarkdownFile(file);
     expect(result.posts[0]!.first_comment).toBe('Line one\nLine two');
     // A blank first_comment means "no comment", not an empty one.
     expect(result.posts[1]!.first_comment).toBeUndefined();
+  });
+
+  it('does not treat the bare `comment` key as a first comment', () => {
+    const file = [
+      '---',
+      'comment: internal note, never publish this',
+      '---',
+      'Body',
+    ].join('\n');
+    const result = splitMarkdownFile(file);
+    expect(result.posts[0]!.first_comment).toBeUndefined();
   });
 });
 

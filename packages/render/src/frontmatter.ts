@@ -70,14 +70,13 @@ export function extractScheduledAt(frontmatter: Record<string, string>): string 
 }
 
 /**
- * Normalize the optional first comment from frontmatter (`first_comment`,
- * `firstComment` or `comment`). `\n` escapes are expanded so a single-line
- * frontmatter value can carry a multi-line comment. Returns `undefined` when
- * the key is absent or blank (no comment).
+ * Normalize the optional first comment from frontmatter (`first_comment` or
+ * `firstComment`). `\n` escapes are expanded so a single-line frontmatter
+ * value can carry a multi-line comment. Returns `undefined` when the key is
+ * absent or blank (no comment).
  */
 export function extractFirstComment(frontmatter: Record<string, string>): string | undefined {
-  const raw =
-    frontmatter['first_comment'] ?? frontmatter['firstComment'] ?? frontmatter['comment'];
+  const raw = frontmatter['first_comment'] ?? frontmatter['firstComment'];
   if (raw === undefined) return undefined;
   const text = raw.replace(/\\n/g, '\n').trim();
   return text === '' ? undefined : text;
