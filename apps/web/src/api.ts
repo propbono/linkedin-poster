@@ -138,6 +138,8 @@ export interface ParseDraft {
   image_url: string | null;
   /** The raw frontmatter image (`image`/`image_url`/`imageUrl`/`picture`), if any. */
   frontmatter_image: string | null;
+  /** URL that would have been a link card but was dropped because an image wins. */
+  dropped_link_url: string | null;
   /** Set when the image references cannot be attached (e.g. more than one). */
   image_error: string | null;
   too_long: boolean;

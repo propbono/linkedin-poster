@@ -8,6 +8,7 @@ import {
   splitMarkdownFile,
   type AIAction,
   type AIRequest,
+  type RenderResult,
   type UserSettings,
 } from '@linkedin-poster/render';
 import type { Env } from './env';
@@ -69,6 +70,7 @@ interface RenderOutput {
   has_link_card: boolean;
   link_url: string | null;
   image_url: string | null;
+  dropped_link_url: string | null;
 }
 
 /**
@@ -106,6 +108,26 @@ function resolveImageUrl(
   return { ok: true, image_url: url };
 }
 
+/**
+ * Media wins over a link card: derive the persisted/preview link-card view once
+ * the post's single image is resolved. When an image is present the link card
+ * is suppressed and its URL is reported as `dropped_link_url` (same semantics
+ * as `RenderResult.dropped_link_url`).
+ */
+function linkCardView(
+  rendered: RenderResult,
+  imageUrl: string | null,
+): { has_link_card: boolean; link_url: string | null; dropped_link_url: string | null } {
+  const hasImage = imageUrl !== null;
+  return {
+    has_link_card: !hasImage && rendered.has_link_card,
+    link_url: hasImage ? null : rendered.link_url,
+    dropped_link_url: hasImage
+      ? (rendered.link_url ?? rendered.dropped_link_url)
+      : rendered.dropped_link_url,
+  };
+}
+
 /** Render Markdown and enforce the LinkedIn 3,000-char limit and image rules. */
 function renderForPost(
   markdown: string,
@@ -124,14 +146,16 @@ function renderForPost(
   }
   const image = resolveImageUrl(rendered.images, frontmatterImage);
   if (!image.ok) return { ok: false, error: image.error };
+  const link = linkCardView(rendered, image.image_url);
   return {
     ok: true,
     out: {
       rendered_text: rendered.text,
       char_count: rendered.char_count,
-      has_link_card: rendered.has_link_card,
-      link_url: rendered.link_url,
+      has_link_card: link.has_link_card,
+      link_url: link.link_url,
       image_url: image.image_url,
+      dropped_link_url: link.dropped_link_url,
     },
   };
 }
@@ -463,15 +487,18 @@ app.post('/api/posts/parse', async (c) => {
     const rendered = renderMarkdown(p.markdown);
     const comment = p.first_comment ? renderMarkdown(p.first_comment) : null;
     const image = resolveImageUrl(rendered.images, p.image);
+    const image_url = image.ok ? image.image_url : (p.image ?? rendered.images[0]?.url ?? null);
+    const link = linkCardView(rendered, image_url);
     return {
       markdown: p.markdown,
       scheduled_at: p.scheduled_at ?? null,
       rendered_text: rendered.text,
       char_count: rendered.char_count,
-      has_link_card: rendered.has_link_card,
-      link_url: rendered.link_url,
+      has_link_card: link.has_link_card,
+      link_url: link.link_url,
+      dropped_link_url: link.dropped_link_url,
       images: rendered.images,
-      image_url: image.ok ? image.image_url : (p.image ?? rendered.images[0]?.url ?? null),
+      image_url,
       frontmatter_image: p.image ?? null,
       image_error: image.ok ? null : image.error,
       too_long: rendered.char_count > LINKEDIN_MAX_CHARS,
@@ -580,11 +607,12 @@ app.patch('/api/posts/:id', async (c) => {
       imageUrl = existing.image_url;
     }
 
+    const link = linkCardView(rendered, imageUrl);
     updates.markdown = body['markdown'];
     updates.rendered_text = rendered.text;
     updates.char_count = rendered.char_count;
-    updates.has_link_card = imageUrl === null && rendered.has_link_card;
-    updates.link_url = imageUrl === null ? rendered.link_url : null;
+    updates.has_link_card = link.has_link_card;
+    updates.link_url = link.link_url;
     updates.image_url = imageUrl;
   } else if (explicitImage !== undefined) {
     const rendered = renderMarkdown(existing.markdown);
@@ -593,9 +621,10 @@ app.patch('/api/posts/:id', async (c) => {
       typeof explicitImage === 'string' ? explicitImage : undefined,
     );
     if (!image.ok) return c.json({ error: image.error }, 400);
+    const link = linkCardView(rendered, image.image_url);
     updates.image_url = image.image_url;
-    updates.has_link_card = image.image_url === null && rendered.has_link_card;
-    updates.link_url = image.image_url === null ? rendered.link_url : null;
+    updates.has_link_card = link.has_link_card;
+    updates.link_url = link.link_url;
   }
   if (body['scheduled_at'] !== undefined) {
     const err = validateScheduledAt(body['scheduled_at']);

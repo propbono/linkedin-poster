@@ -300,6 +300,11 @@ export function Compose() {
                     Image: <code>{d.draft.image_url}</code>
                   </div>
                 )}
+                {d.draft.dropped_link_url && (
+                  <div className="draft-attachment">
+                    Link card dropped (image wins): <code>{d.draft.dropped_link_url}</code>
+                  </div>
+                )}
                 {d.draft.image_error && <div className="error-text">{d.draft.image_error}</div>}
                 <div className="field" style={{ marginTop: 8 }}>
                   <label>Schedule post #{i + 1}</label>

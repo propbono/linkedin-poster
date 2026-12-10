@@ -186,6 +186,49 @@ describe('POST /api/posts/parse image preview', () => {
     expect(body.posts[0]!.frontmatter_image).toBe('https://cdn.example.com/fm.png');
     expect(body.posts[0]!.image_error).toBeNull();
   });
+
+  it('drops the link card in the preview when a frontmatter image accompanies a body URL', async () => {
+    const env = makeEnv();
+    const res = await authed(env, '/api/posts/parse', {
+      content: [
+        '---',
+        'image: https://cdn.example.com/fm.png',
+        '---',
+        'See https://example.com/post',
+      ].join('\n'),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      posts: {
+        image_url: string | null;
+        has_link_card: boolean;
+        link_url: string | null;
+        dropped_link_url: string | null;
+      }[];
+    };
+    expect(body.posts[0]!.image_url).toBe('https://cdn.example.com/fm.png');
+    expect(body.posts[0]!.has_link_card).toBe(false);
+    expect(body.posts[0]!.link_url).toBeNull();
+    expect(body.posts[0]!.dropped_link_url).toBe('https://example.com/post');
+  });
+
+  it('keeps the link card when the draft has one URL and no image', async () => {
+    const env = makeEnv();
+    const res = await authed(env, '/api/posts/parse', { content: 'See https://example.com/post' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      posts: {
+        image_url: string | null;
+        has_link_card: boolean;
+        link_url: string | null;
+        dropped_link_url: string | null;
+      }[];
+    };
+    expect(body.posts[0]!.image_url).toBeNull();
+    expect(body.posts[0]!.has_link_card).toBe(true);
+    expect(body.posts[0]!.link_url).toBe('https://example.com/post');
+    expect(body.posts[0]!.dropped_link_url).toBeNull();
+  });
 });
 
 describe('POST /api/posts explicit image_url', () => {
@@ -241,6 +284,48 @@ describe('POST /api/posts explicit image_url', () => {
     const insert = db.inserted.find((r) => /INSERT INTO posts/iu.test(r.sql));
     expect(insert).toBeDefined();
     expect(insert!.bindings[6]).toBe('https://cdn.example.com/body.png');
+  });
+
+  it('drops the link card when a body URL is accompanied by an explicit image_url', async () => {
+    const db = capturePostsDB();
+    const env = makeEnv({ DB: db });
+    const res = await authed(env, '/api/posts', {
+      posts: [
+        {
+          markdown: 'See https://example.com/post',
+          scheduled_at: '2026-12-01T10:00:00Z',
+          image_url: 'https://cdn.example.com/x.png',
+        },
+      ],
+    });
+    expect(res.status).toBe(200);
+    const insert = db.inserted.find((r) => /INSERT INTO posts/iu.test(r.sql));
+    expect(insert).toBeDefined();
+    expect(insert!.bindings[4]).toBe(0);
+    expect(insert!.bindings[5]).toBeNull();
+    expect(insert!.bindings[6]).toBe('https://cdn.example.com/x.png');
+  });
+});
+
+describe('POST /api/posts/upload link-card suppression', () => {
+  it('persists the image and drops the link card for a frontmatter image plus a body URL', async () => {
+    const db = capturePostsDB();
+    const env = makeEnv({ DB: db });
+    const res = await authed(env, '/api/posts/upload', {
+      content: [
+        '---',
+        'scheduled_at: 2026-12-01T09:00:00Z',
+        'image: https://cdn.example.com/fm.png',
+        '---',
+        'See https://example.com/post',
+      ].join('\n'),
+    });
+    expect(res.status).toBe(200);
+    const insert = db.inserted.find((r) => /INSERT INTO posts/iu.test(r.sql));
+    expect(insert).toBeDefined();
+    expect(insert!.bindings[4]).toBe(0);
+    expect(insert!.bindings[5]).toBeNull();
+    expect(insert!.bindings[6]).toBe('https://cdn.example.com/fm.png');
   });
 });
 
