@@ -394,4 +394,59 @@ describe('PATCH /api/posts/:id image preservation', () => {
     const body = (await res.json()) as { error: string };
     expect(body.error).toContain('A post can attach one image');
   });
+
+  it('suppresses the link card when only image_url is set on a link-card post', async () => {
+    const env = makeEnv({
+      DB: createPatchDB(
+        patchPostRow({
+          markdown: 'See https://example.com/post',
+          rendered_text: 'See https://example.com/post',
+          char_count: 25,
+          has_link_card: 1,
+          link_url: 'https://example.com/post',
+          image_url: null,
+        }),
+      ),
+    });
+    const res = await patchAuthed(env, 'post-patch', { image_url: 'https://cdn.example.com/x.png' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { post: Post };
+    expect(body.post.image_url).toBe('https://cdn.example.com/x.png');
+    expect(body.post.has_link_card).toBe(false);
+    expect(body.post.link_url).toBeNull();
+  });
+
+  it('restores the link card when the image is cleared from a post whose body has one URL', async () => {
+    const env = makeEnv({
+      DB: createPatchDB(
+        patchPostRow({
+          markdown: 'See https://example.com/post',
+          rendered_text: 'See https://example.com/post',
+          char_count: 25,
+          has_link_card: 0,
+          link_url: null,
+          image_url: 'https://cdn.example.com/old.png',
+        }),
+      ),
+    });
+    const res = await patchAuthed(env, 'post-patch', { image_url: null });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { post: Post };
+    expect(body.post.image_url).toBeNull();
+    expect(body.post.has_link_card).toBe(true);
+    expect(body.post.link_url).toBe('https://example.com/post');
+  });
+
+  it('keeps media exclusive of the link card when markdown has a URL and image_url is explicit', async () => {
+    const env = makeEnv({ DB: createPatchDB(patchPostRow()) });
+    const res = await patchAuthed(env, 'post-patch', {
+      markdown: 'See https://example.com/post',
+      image_url: 'https://cdn.example.com/x.png',
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { post: Post };
+    expect(body.post.image_url).toBe('https://cdn.example.com/x.png');
+    expect(body.post.has_link_card).toBe(false);
+    expect(body.post.link_url).toBeNull();
+  });
 });

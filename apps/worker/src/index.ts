@@ -569,15 +569,11 @@ app.patch('/api/posts/:id', async (c) => {
     }
 
     let imageUrl: string | null;
-    if (rendered.images.length > 0) {
+    if (rendered.images.length > 0 || explicitImage !== undefined) {
       const image = resolveImageUrl(
         rendered.images,
         typeof explicitImage === 'string' ? explicitImage : undefined,
       );
-      if (!image.ok) return c.json({ error: image.error }, 400);
-      imageUrl = image.image_url;
-    } else if (explicitImage !== undefined) {
-      const image = resolveImageUrl([], typeof explicitImage === 'string' ? explicitImage : undefined);
       if (!image.ok) return c.json({ error: image.error }, 400);
       imageUrl = image.image_url;
     } else {
@@ -587,13 +583,19 @@ app.patch('/api/posts/:id', async (c) => {
     updates.markdown = body['markdown'];
     updates.rendered_text = rendered.text;
     updates.char_count = rendered.char_count;
-    updates.has_link_card = rendered.has_link_card;
-    updates.link_url = rendered.link_url;
+    updates.has_link_card = imageUrl === null && rendered.has_link_card;
+    updates.link_url = imageUrl === null ? rendered.link_url : null;
     updates.image_url = imageUrl;
   } else if (explicitImage !== undefined) {
-    const image = resolveImageUrl([], typeof explicitImage === 'string' ? explicitImage : undefined);
+    const rendered = renderMarkdown(existing.markdown);
+    const image = resolveImageUrl(
+      rendered.images,
+      typeof explicitImage === 'string' ? explicitImage : undefined,
+    );
     if (!image.ok) return c.json({ error: image.error }, 400);
     updates.image_url = image.image_url;
+    updates.has_link_card = image.image_url === null && rendered.has_link_card;
+    updates.link_url = image.image_url === null ? rendered.link_url : null;
   }
   if (body['scheduled_at'] !== undefined) {
     const err = validateScheduledAt(body['scheduled_at']);
