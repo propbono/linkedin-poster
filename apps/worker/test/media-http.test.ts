@@ -34,6 +34,35 @@ async function authed(env: Env, path: string, payload: unknown): Promise<Respons
   });
 }
 
+/** Captures the `INSERT INTO posts` bindings so tests can assert the stored image_url. */
+function capturePostsDB() {
+  const inserted: { sql: string; bindings: unknown[] }[] = [];
+  const db = {
+    inserted,
+    prepare(sql: string) {
+      let bindings: unknown[] = [];
+      const statement = {
+        bind(...values: unknown[]) {
+          bindings = values;
+          return statement;
+        },
+        async run() {
+          if (/INSERT INTO posts/iu.test(sql)) inserted.push({ sql, bindings });
+          return { success: true, meta: {}, results: [] };
+        },
+        async all() {
+          return { success: true, meta: {}, results: [] };
+        },
+        async first() {
+          return null;
+        },
+      };
+      return statement;
+    },
+  };
+  return db as unknown as D1Database & { inserted: typeof inserted };
+}
+
 beforeEach(() => {
   resetLoginThrottle();
 });
@@ -134,5 +163,43 @@ describe('POST /api/posts/parse image preview', () => {
     };
     expect(body.posts[0]!.image_url).toBe('https://cdn.example.com/fm.png');
     expect(body.posts[0]!.image_error).toContain('A post can attach one image');
+  });
+});
+
+describe('POST /api/posts explicit image_url', () => {
+  it('creates a post whose image_url is set from an explicit image_url with no body image', async () => {
+    const db = capturePostsDB();
+    const env = makeEnv({ DB: db });
+    const res = await authed(env, '/api/posts', {
+      posts: [
+        {
+          markdown: 'Just text',
+          scheduled_at: '2026-12-01T10:00:00Z',
+          image_url: 'https://cdn.example.com/fm.png',
+        },
+      ],
+    });
+    expect(res.status).toBe(200);
+    const insert = db.inserted.find((r) => /INSERT INTO posts/iu.test(r.sql));
+    expect(insert).toBeDefined();
+    // bind order: id, markdown, rendered_text, char_count, has_link_card, link_url, image_url, author_urn, scheduled_at, created_at, updated_at
+    expect(insert!.bindings[6]).toBe('https://cdn.example.com/fm.png');
+  });
+
+  it('rejects a body image reference plus an explicit image_url as ambiguous', async () => {
+    const env = makeEnv();
+    const res = await authed(env, '/api/posts', {
+      posts: [
+        {
+          markdown: 'Body ![x](https://cdn.example.com/body.png)',
+          scheduled_at: '2026-12-01T10:00:00Z',
+          image_url: 'https://cdn.example.com/fm.png',
+        },
+      ],
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { posts: unknown[]; errors: { error: string }[] };
+    expect(body.posts).toHaveLength(0);
+    expect(body.errors[0]!.error).toContain('A post can attach one image');
   });
 });

@@ -112,6 +112,7 @@ export function Compose() {
           markdown: d.draft.markdown,
           scheduled_at: fromLocalInput(d.scheduleLocal),
           first_comment: d.draft.first_comment ?? null,
+          image_url: d.draft.image_url ?? undefined,
         }))
         .filter((p) => p.scheduled_at !== '');
       if (posts.length === 0) throw new Error('At least one draft needs a schedule time');

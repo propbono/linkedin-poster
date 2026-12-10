@@ -100,7 +100,8 @@ const postsCreateReq = `{
       "markdown": "# Hello\\n\\n- one",
       "scheduled_at": "2026-12-01T10:00:00Z",
       "first_comment": "The link: https://example.com/a"
-    }
+    },
+    { "markdown": "Follow-up image post", "scheduled_at": "2026-12-02T10:00:00Z", "image_url": "https://example.com/followup.png" }
   ]
 }`;
 
@@ -530,6 +531,12 @@ export function Docs() {
         <Code>{postsCreateReq}</Code>
         <P>Single-post shortcut:</P>
         <Code>{postsCreateSingleReq}</Code>
+        <P className="hint">
+          Each post may also carry an optional <code>image_url</code> (absolute <code>http(s)</code>{' '}
+          URL) to attach an image when the Markdown body has no <code>![alt](url)</code>{' '}
+          reference. A body image reference plus an explicit <code>image_url</code> is rejected
+          as ambiguous — a post attaches one image.
+        </P>
         <P>Response (200 when at least one post was created, 400 if none):</P>
         <Code>{postsCreateRes}</Code>
 

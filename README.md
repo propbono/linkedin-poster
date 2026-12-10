@@ -205,7 +205,10 @@ discarded because the post has an image.
 
 A post can attach **one image**. `![alt](https://…/x.png)` in the body, or
 `image: https://…/x.png` in a per-post frontmatter block (a Markdown file may
-use one or the other, not both). Publishing is three LinkedIn calls, in this
+use one or the other, not both). The JSON create endpoints (`POST /api/posts`
+and `POST /api/agent/posts`) also accept an optional per-post `image_url` string
+for a post whose Markdown body has no image reference. Publishing is three
+LinkedIn calls, in this
 order (verified against the Share on LinkedIn guide —
 [learn.microsoft.com/linkedin/consumer/integrations/self-serve/share-on-linkedin](https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin)):
 

@@ -437,6 +437,29 @@ describe('loadImageBinary', () => {
     expect(err.message).toContain('the limit is');
     expect(bucket.objects.size).toBe(0);
   });
+
+  it('re-downloads when the persisted key is missing instead of serving a stale cached binary', async () => {
+    const bucket = createFakeBucket();
+    const imageA = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const imageB = new Uint8Array([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+
+    await bucket.put(imageKey('post-stale'), imageA, { httpMetadata: { contentType: 'image/png' } });
+
+    const calls = stubFetch((call) =>
+      new Response(call.url.includes('b.png') ? imageB : imageA, {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+      }),
+    );
+
+    const stored = await loadImageBinary(envWith(bucket), 'post-stale', 'https://cdn.example.com/b.png', null);
+
+    expect(stored.bytes).toEqual(imageB);
+    expect(stored.r2Key).toBe(imageKey('post-stale'));
+    expect(bucket.objects.get(imageKey('post-stale'))?.bytes).toEqual(imageB);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('https://cdn.example.com/b.png');
+  });
 });
 
 describe('linkedin client steps in isolation', () => {

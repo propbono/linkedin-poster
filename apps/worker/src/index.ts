@@ -139,6 +139,7 @@ interface PostInput {
   markdown?: unknown;
   scheduled_at?: unknown;
   first_comment?: unknown;
+  image_url?: unknown;
 }
 
 interface CommentOutput {
@@ -185,7 +186,7 @@ async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<str
   const items: PostInput[] = Array.isArray(raw)
     ? (raw as PostInput[])
     : typeof body['markdown'] === 'string'
-      ? [{ markdown: body['markdown'], scheduled_at: body['scheduled_at'], first_comment: body['first_comment'] }]
+      ? [{ markdown: body['markdown'], scheduled_at: body['scheduled_at'], first_comment: body['first_comment'], image_url: body['image_url'] }]
       : [];
 
   if (items.length === 0) {
@@ -208,7 +209,12 @@ async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<str
       errors.push({ index: i, error: scheduleError });
       continue;
     }
-    const rendered = renderForPost(markdown);
+    const imageUrl = item.image_url;
+    if (imageUrl != null && typeof imageUrl !== 'string') {
+      errors.push({ index: i, error: 'image_url must be a string' });
+      continue;
+    }
+    const rendered = renderForPost(markdown, typeof imageUrl === 'string' ? imageUrl : undefined);
     if (!rendered.ok) {
       errors.push({ index: i, error: rendered.error });
       continue;

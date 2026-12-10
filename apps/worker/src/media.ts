@@ -78,15 +78,17 @@ export async function loadImageBinary(
     );
   }
 
-  const r2Key = existingKey || imageKey(postId);
+  const r2Key = existingKey ?? imageKey(postId);
 
-  // A stored binary means a previous attempt already downloaded it; reuse it so
-  // a retry only redoes the LinkedIn steps.
-  const cached = await bucket.get(r2Key);
-  if (cached) {
-    const contentType = normalizeContentType(cached.httpMetadata?.contentType);
-    if (SUPPORTED_IMAGE_TYPES[contentType]) {
-      return { bytes: await cached.bytes(), contentType, r2Key };
+  if (existingKey) {
+    // A stored binary means a previous attempt already downloaded it; reuse it so
+    // a retry only redoes the LinkedIn steps.
+    const cached = await bucket.get(r2Key);
+    if (cached) {
+      const contentType = normalizeContentType(cached.httpMetadata?.contentType);
+      if (SUPPORTED_IMAGE_TYPES[contentType]) {
+        return { bytes: await cached.bytes(), contentType, r2Key };
+      }
     }
   }
 

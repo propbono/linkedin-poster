@@ -54,6 +54,13 @@ export interface CreatePostInput {
   scheduled_at: string;
   /** Optional Markdown for the first comment (posted right after the share). */
   first_comment?: string | null;
+  /**
+   * Optional image URL for a post whose Markdown body has no image reference.
+   * Input-only transport; the worker resolves it against the body and persists
+   * the result on the created post's `image_url`. LinkedIn attaches at most one
+   * image, so a body reference plus this field is rejected as ambiguous.
+   */
+  image_url?: string;
 }
 
 /**
