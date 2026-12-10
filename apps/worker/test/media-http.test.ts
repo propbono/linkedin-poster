@@ -110,6 +110,13 @@ describe('POST /api/posts image validation', () => {
     });
     expect(imageOnly.status).toBe(200);
 
+    const frontmatterOnly = await authed(env, '/api/posts', {
+      markdown: '',
+      image_url: 'https://cdn.example.com/fm.png',
+      scheduled_at: '2026-12-01T10:00:00Z',
+    });
+    expect(frontmatterOnly.status).toBe(200);
+
     const empty = await authed(env, '/api/posts', {
       markdown: '   ',
       scheduled_at: '2026-12-01T10:00:00Z',
@@ -117,6 +124,23 @@ describe('POST /api/posts image validation', () => {
     expect(empty.status).toBe(400);
     const body = (await empty.json()) as { errors: { error: string }[] };
     expect(body.errors[0]!.error).toBe('Post is empty');
+  });
+
+  it('accepts a frontmatter-image-only upload with empty commentary', async () => {
+    const db = capturePostsDB();
+    const env = makeEnv({ DB: db });
+    const res = await authed(env, '/api/posts/upload', {
+      content: [
+        '---',
+        'scheduled_at: 2026-12-01T09:00:00Z',
+        'image: https://cdn.example.com/fm.png',
+        '---',
+      ].join('\n'),
+    });
+    expect(res.status).toBe(200);
+    const insert = db.inserted.find((r) => /INSERT INTO posts/iu.test(r.sql));
+    expect(insert).toBeDefined();
+    expect(insert!.bindings[6]).toBe('https://cdn.example.com/fm.png');
   });
 });
 
@@ -449,6 +473,26 @@ describe('PATCH /api/posts/:id image preservation', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { post: Post };
     expect(body.post.image_url).toBe('https://cdn.example.com/explicit.png');
+  });
+
+  it('accepts an empty markdown with an explicit image_url as an image-only edit', async () => {
+    const env = makeEnv({
+      DB: createPatchDB(
+        patchPostRow({
+          markdown: '',
+          rendered_text: '',
+          char_count: 0,
+          image_url: 'https://cdn.example.com/old.png',
+        }),
+      ),
+    });
+    const res = await patchAuthed(env, 'post-patch', {
+      markdown: '',
+      image_url: 'https://cdn.example.com/new.png',
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { post: Post };
+    expect(body.post.image_url).toBe('https://cdn.example.com/new.png');
   });
 
   it('clears the image with an explicit null', async () => {

@@ -134,10 +134,6 @@ function renderForPost(
   frontmatterImage?: string,
 ): { ok: true; out: RenderOutput } | { ok: false; error: string } {
   const rendered = renderMarkdown(markdown);
-  // An image-only post is valid (LinkedIn defaults an empty commentary to "").
-  if (rendered.char_count === 0 && rendered.images.length === 0) {
-    return { ok: false, error: 'Post is empty' };
-  }
   if (rendered.char_count > LINKEDIN_MAX_CHARS) {
     return {
       ok: false,
@@ -146,6 +142,11 @@ function renderForPost(
   }
   const image = resolveImageUrl(rendered.images, frontmatterImage);
   if (!image.ok) return { ok: false, error: image.error };
+  // A post is empty only when there is neither text nor a resolved image; an
+  // image-only post is valid (LinkedIn defaults an empty commentary to "").
+  if (rendered.char_count === 0 && image.image_url === null) {
+    return { ok: false, error: 'Post is empty' };
+  }
   const link = linkCardView(rendered, image.image_url);
   return {
     ok: true,
@@ -588,9 +589,6 @@ app.patch('/api/posts/:id', async (c) => {
   const updates: Partial<CreatePostData> = {};
   if (typeof body['markdown'] === 'string') {
     const rendered = renderMarkdown(body['markdown']);
-    if (rendered.char_count === 0 && rendered.images.length === 0) {
-      return c.json({ error: 'Post is empty' }, 400);
-    }
     if (rendered.char_count > LINKEDIN_MAX_CHARS) {
       return c.json({ error: `Post is ${rendered.char_count} characters; LinkedIn allows ${LINKEDIN_MAX_CHARS}` }, 400);
     }
@@ -607,6 +605,10 @@ app.patch('/api/posts/:id', async (c) => {
       imageUrl = existing.image_url;
     }
 
+    if (rendered.char_count === 0 && imageUrl === null) {
+      return c.json({ error: 'Post is empty' }, 400);
+    }
+
     const link = linkCardView(rendered, imageUrl);
     updates.markdown = body['markdown'];
     updates.rendered_text = rendered.text;
@@ -621,6 +623,9 @@ app.patch('/api/posts/:id', async (c) => {
       typeof explicitImage === 'string' ? explicitImage : undefined,
     );
     if (!image.ok) return c.json({ error: image.error }, 400);
+    if (rendered.char_count === 0 && image.image_url === null) {
+      return c.json({ error: 'Post is empty' }, 400);
+    }
     const link = linkCardView(rendered, image.image_url);
     updates.image_url = image.image_url;
     updates.has_link_card = link.has_link_card;
