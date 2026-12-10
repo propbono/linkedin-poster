@@ -31,9 +31,9 @@ export const SCHEMA_STATEMENTS = [
  * (a `CREATE TABLE IF NOT EXISTS` never alters an existing table). Authoritative
  * copy: `migrations/0004_first_comment.sql`.
  *
- * SQLite has no `ADD COLUMN IF NOT EXISTS`, so `Repo.init()` applies each
- * statement best-effort and ignores the "duplicate column name" error a second
- * run (or a fresh schema) produces. Never make these destructive.
+ * SQLite has no `ADD COLUMN IF NOT EXISTS`, so `Repo.init()` reads the live
+ * schema (`PRAGMA table_info(posts)`) and only runs the ALTER for a column
+ * that is actually missing. Never make these destructive.
  */
 export const POST_COLUMN_MIGRATIONS = [
   'ALTER TABLE posts ADD COLUMN first_comment TEXT',
@@ -116,14 +116,18 @@ export class Repo {
     for (const stmt of SCHEMA_STATEMENTS) {
       await this.db.prepare(stmt).run();
     }
+    await this.applyMissingPostColumns();
+  }
+
+  private async applyMissingPostColumns(): Promise<void> {
+    const tableInfo = await this.db
+      .prepare('PRAGMA table_info(posts)')
+      .all<{ name: string }>();
+    const existing = new Set((tableInfo.results ?? []).map((row) => row.name));
     for (const stmt of POST_COLUMN_MIGRATIONS) {
-      try {
-        await this.db.prepare(stmt).run();
-      } catch {
-        // "duplicate column name": the column already exists (fresh CREATE
-        // TABLE above, or a previous run). Additive ALTERs are idempotent by
-        // construction, so there is nothing to repair.
-      }
+      const column = /ADD COLUMN\s+(\w+)/i.exec(stmt)?.[1];
+      if (column && existing.has(column)) continue;
+      await this.db.prepare(stmt).run();
     }
   }
 
