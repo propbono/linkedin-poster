@@ -12,7 +12,7 @@ import { encryptToken } from '../src/crypto';
  */
 
 const OWNER = 'urn:li:person:abc123';
-const ENCRYPTION_KEY = 'test-encryption-key-0123456789';
+const ENCRYPTION_KEY = 'test-encryption-key-0123456789abcdef';
 const IMAGE_URL = 'https://cdn.example.com/launch.png';
 const UPLOAD_URL = 'https://api.linkedin.com/mediaUpload/asset/feedshare-uploadedImage/0';
 const ASSET_URN = 'urn:li:digitalmediaAsset:C5522AQGTYER3k3ByHQ';

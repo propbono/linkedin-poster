@@ -6,8 +6,9 @@
 LINKEDIN_CLIENT_ID=
 LINKEDIN_CLIENT_SECRET=
 
-# Used to encrypt the LinkedIn access token at rest in D1. Any long random
-# string works; change it per environment.
+# Used to encrypt the LinkedIn access token at rest in D1. Must be at least
+# 32 characters — connecting LinkedIn is refused otherwise. Change it per
+# environment (generate with `openssl rand -base64 32`).
 TOKEN_ENCRYPTION_KEY=dev-only-change-me-to-a-long-random-string
 
 # DeepSeek API key (https://platform.deepseek.com) for the cloud AI provider.
@@ -36,3 +37,7 @@ AUTH_SECRET=
 # Bearer token for the CLI / external agents on /api/agent/*. When empty, the
 # agent routes are rejected (except in dev). Generate with `openssl rand -base64 48`.
 AGENT_TOKEN=
+
+# Local-dev only: explicit opt-in for POST /api/debug/run-scheduler (must be
+# literally "true"; ENVIRONMENT=dev alone is not enough). Leave unset in prod.
+# ENABLE_DEBUG_SCHEDULER=true

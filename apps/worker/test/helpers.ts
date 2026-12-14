@@ -257,7 +257,7 @@ export function makeEnv(overrides: TestEnvOverrides = {}): Env {
     LINKEDIN_CLIENT_ID: 'test-client-id',
     LINKEDIN_CLIENT_SECRET: 'test-client-secret',
     LINKEDIN_REDIRECT_URI: 'https://worker.test/api/auth/callback',
-    TOKEN_ENCRYPTION_KEY: 'test-encryption-key-0123456789',
+    TOKEN_ENCRYPTION_KEY: 'test-encryption-key-0123456789abcdef',
     DEEPSEEK_API_KEY: '',
     APP_URL: 'https://linkedin-poster.pages.dev',
     DEFAULT_DAILY_CAP: '5',

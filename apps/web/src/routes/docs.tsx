@@ -312,7 +312,7 @@ const endpoints: EndpointRow[] = [
   { method: 'POST', path: '/api/ai', purpose: 'AI draft/rewrite/shorten/tone/hook.', auth: 'Session' },
   { method: 'POST', path: '/api/agent/posts', purpose: 'Create posts — the agent/CLI entry point.', auth: 'Agent token' },
   { method: 'POST', path: '/api/agent/posts/upload', purpose: 'Parse a Markdown file and create the posts (agent entry point).', auth: 'Agent token' },
-  { method: 'POST', path: '/api/debug/run-scheduler', purpose: 'Run the scheduler now (dev only; 404 outside dev).', auth: 'Session' },
+  { method: 'POST', path: '/api/debug/run-scheduler', purpose: 'Run the scheduler now (session-gated; 404 unless ENABLE_DEBUG_SCHEDULER="true").', auth: 'Session' },
 ];
 
 interface CliCommand {
@@ -666,7 +666,7 @@ export function Docs() {
           <li><code>GET /health</code>, <code>GET /</code></li>
           <li><code>POST /api/auth/login</code> — operator password → session token</li>
           <li><code>GET /api/auth/login</code> — start LinkedIn OAuth</li>
-          <li><code>GET /api/auth/callback</code> — LinkedIn OAuth callback (its <code>state</code> check is unchanged)</li>
+          <li><code>GET /api/auth/callback</code> — LinkedIn OAuth callback (<code>state</code> is an HMAC-signed timestamp; the start route writes nothing to D1)</li>
         </ul>
         <P>Everything else under <code>/api/*</code> needs a credential.</P>
 
@@ -702,8 +702,11 @@ export function Docs() {
           hostname (<code>localhost</code>, <code>127.0.0.1</code>, <code>[::1]</code>), which keeps{' '}
           local <code>pnpm dev</code> open. A public hostname never bypasses. Login failures are
           throttled per IP (5 per 15 minutes →{' '}
-          <code>429</code> + <code>Retry-After</code>, durable in D1); in production also add a
-          Cloudflare WAF rate-limiting rule on <code>POST /api/auth/login</code>.
+          <code>429</code> + <code>Retry-After</code>, durable in D1); in production also add
+          Cloudflare WAF rate-limiting rules on <code>POST /api/auth/login</code> and{' '}
+          <code>GET /api/auth/login</code>. Connecting fails closed when{' '}
+          <code>TOKEN_ENCRYPTION_KEY</code> is missing or shorter than 32 characters, and the
+          callback refuses to replace an existing connection with a different LinkedIn member.
         </P>
       </Section>
 

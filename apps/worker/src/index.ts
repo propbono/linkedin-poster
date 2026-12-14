@@ -13,8 +13,15 @@ import {
 } from '@linkedin-poster/render';
 import type { Env } from './env';
 import { Repo, type CreatePostData } from './db';
-import { encryptToken } from './crypto';
-import { buildAuthorizeUrl, exchangeCode, decodeIdToken } from './oauth';
+import { encryptToken, isTokenEncryptionKeyValid } from './crypto';
+import {
+  buildAuthorizeUrl,
+  exchangeCode,
+  decodeIdToken,
+  createOAuthState,
+  verifyOAuthState,
+  oauthStateSecret,
+} from './oauth';
 import { runScheduler, getAuthState } from './scheduler';
 import { runAI, resolveProvider } from './ai';
 import {
@@ -387,10 +394,19 @@ app.get('/api/auth/status', async (c) => {
 });
 
 app.get('/api/auth/login', async (c) => {
-  const repo = new Repo(c.env.DB);
-  await repo.init();
-  const state = crypto.randomUUID();
-  await repo.createOAuthState(state, 600);
+  // The state is a stateless HMAC-signed timestamp (see `oauth.ts`), so this
+  // public route performs no D1 writes at all.
+  const secret = oauthStateSecret(c.env);
+  if (!secret) {
+    return c.json(
+      {
+        error: 'auth_not_configured',
+        message: 'AUTH_SECRET (or LINKEDIN_CLIENT_SECRET in dev) is not set, so the LinkedIn OAuth flow cannot be started.',
+      },
+      503,
+    );
+  }
+  const state = await createOAuthState(secret);
   const url = buildAuthorizeUrl(c.env.LINKEDIN_CLIENT_ID, c.env.LINKEDIN_REDIRECT_URI, state);
   return c.redirect(url);
 });
@@ -409,12 +425,24 @@ app.get('/api/auth/callback', async (c) => {
     return c.redirect(`${appUrl}/auth/error?message=${encodeURIComponent('Missing code or state')}`);
   }
 
+  const fail = (message: string) =>
+    c.redirect(`${appUrl}/auth/error?message=${encodeURIComponent(message)}`);
+
+  const valid = await verifyOAuthState(oauthStateSecret(c.env), state);
+  if (!valid) {
+    return fail('Invalid or expired OAuth state');
+  }
+
+  // Fail closed: without a usable key the token would be encrypted with a key
+  // derived from the empty/short string (the repo is public). Refuse to connect.
+  if (!isTokenEncryptionKeyValid(c.env.TOKEN_ENCRYPTION_KEY)) {
+    return fail(
+      'auth_not_configured: TOKEN_ENCRYPTION_KEY must be set to at least 32 characters to connect LinkedIn.',
+    );
+  }
+
   const repo = new Repo(c.env.DB);
   await repo.init();
-  const valid = await repo.consumeOAuthState(state);
-  if (!valid) {
-    return c.redirect(`${appUrl}/auth/error?message=${encodeURIComponent('Invalid or expired OAuth state')}`);
-  }
 
   try {
     const token = await exchangeCode({
@@ -425,21 +453,33 @@ app.get('/api/auth/callback', async (c) => {
     });
     const claims = token.id_token ? decodeIdToken(token.id_token) : {};
     const personUrn = claims.sub ? `urn:li:person:${claims.sub}` : null;
+
+    // Identity pinning: once a connection exists, only that same LinkedIn member
+    // may replace it. A different member is refused and the stored connection is
+    // left untouched. First-time connect (no stored auth record) stays open.
+    const existing = await repo.getSetting<{ person_urn?: string | null }>('auth');
+    if (existing && personUrn !== (existing.person_urn ?? null)) {
+      return fail(
+        'This LinkedIn member does not match the connected account. Disconnect LinkedIn first to connect a different member.',
+      );
+    }
+
     const ciphertext = await encryptToken(c.env.TOKEN_ENCRYPTION_KEY, token.access_token);
     const expiresAt = new Date(Date.now() + (token.expires_in || 5_184_000) * 1000).toISOString();
 
+    // `refresh_token` is deliberately not stored: nothing reads it and it would
+    // otherwise sit in plaintext next to the encrypted access token.
     await repo.setSetting('auth', {
       access_token_ciphertext: ciphertext,
       person_urn: personUrn,
       name: claims.name ?? null,
       token_expires_at: expiresAt,
       connected_at: new Date().toISOString(),
-      refresh_token: token.refresh_token ?? null,
     });
 
     return c.redirect(`${appUrl}/auth/success`);
   } catch (err) {
-    return c.redirect(`${appUrl}/auth/error?message=${encodeURIComponent((err as Error).message)}`);
+    return fail((err as Error).message);
   }
 });
 
@@ -767,7 +807,9 @@ app.post('/api/agent/posts/upload', async (c) => {
 // ---------- dev-only debug ----------
 
 app.post('/api/debug/run-scheduler', async (c) => {
-  if (c.env.ENVIRONMENT !== 'dev') return c.json({ error: 'Not available outside dev' }, 404);
+  // Explicit opt-in only: the committed ENVIRONMENT=dev default is not enough,
+  // so a misconfigured deploy cannot expose a route that publishes posts.
+  if (c.env.ENABLE_DEBUG_SCHEDULER !== 'true') return c.json({ error: 'Not found' }, 404);
   const result = await runScheduler(c.env);
   return c.json(result);
 });
