@@ -484,9 +484,9 @@ That is eight secrets; the numbered steps below set all of them.
    pnpm exec wrangler pages deploy dist    # first run creates the project; note the printed *.pages.dev URL
    ```
 
-   `VITE_API_URL` is baked into the bundle at build time. `--force` is not
-   optional: `turbo.json` does not declare that variable, so turbo's cache key
-   ignores it and a cached build would ship the previous URL. The worker URL is
+   `VITE_API_URL` is baked into the bundle at build time. `apps/web/turbo.json`
+   declares it as a `build` cache input, so changing the URL already invalidates
+   the cache; `--force` is kept as a harmless belt-and-braces. The worker URL is
    the worker name from `apps/worker/wrangler.toml` (`linkedin-poster-worker`)
    plus your `workers.dev` subdomain, so you can predict it; if it turns out
    different, re-run step 3 after step 6 (one extra `pages deploy`).
