@@ -145,7 +145,7 @@ function linkCardView(
   };
 }
 
-/** Render Markdown and enforce the LinkedIn 3,000-char limit and image rules. */
+/** Render Markdown and enforce the post length cap (2,950 — a safety margin under LinkedIn's documented 3,000) and image rules. */
 function renderForPost(
   markdown: string,
   frontmatterImage?: string,
