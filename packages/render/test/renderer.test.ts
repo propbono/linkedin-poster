@@ -286,7 +286,8 @@ describe('splitMarkdownFile', () => {
   it('keeps an escaped --- line inside one post body instead of splitting', () => {
     const result = splitMarkdownFile(['# One', '\\---', 'still one post'].join('\n'));
     expect(result.posts).toHaveLength(1);
-    expect(result.posts[0]!.markdown).toBe('# One\n---\nstill one post');
+    expect(result.posts[0]!.markdown).toBe('# One\n\\---\nstill one post');
+    expect(renderMarkdown(result.posts[0]!.markdown).text).toBe('One\n---\nstill one post');
   });
 
   it('warns about an empty section between separators', () => {

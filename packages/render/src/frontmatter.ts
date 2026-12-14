@@ -187,7 +187,7 @@ export function splitMarkdownFile(content: string): MarkdownFileResult {
     // escaped literal `---` inside the body, never a separator.
     const body: string[] = [];
     while (i < n && lines[i]!.trim() !== '---') {
-      body.push(lines[i]!.trim() === '\\---' ? '---' : lines[i]!);
+      body.push(lines[i]!);
       i++;
     }
     if (i < n && lines[i]!.trim() === '---') i++; // consume the separator

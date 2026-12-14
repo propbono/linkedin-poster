@@ -244,6 +244,11 @@ export function renderMarkdown(md: string): RenderResult {
       continue;
     }
 
+    if (trimmed === '\\---') {
+      out.push('---');
+      continue;
+    }
+
     if (isHorizontalRule(trimmed)) {
       continue;
     }
