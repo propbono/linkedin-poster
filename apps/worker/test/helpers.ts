@@ -135,7 +135,7 @@ function parseValues(fragment: string, binds: unknown[], start: number): { value
  * In-memory D1 stand-in with a real `posts` table, `settings` store and
  * `oauth_states` table.
  *
- * Models exactly the statements `src/db.ts` issues for the post lifecycle (the
+ * Models exactly the statements `src/db/posts.ts` issues for the post lifecycle (the
  * claim/retry scheduler path plus create/read/update) and the OAuth state
  * handshake, so publishing, first-comment, retry and reconnect behaviour can be
  * tested without workerd. Anything else is a successful no-op.

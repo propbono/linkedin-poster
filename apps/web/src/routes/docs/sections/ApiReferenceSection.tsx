@@ -22,7 +22,7 @@ export function ApiReferenceSection() {
   return (
       <Section title="3. HTTP API reference">
         <P>
-          Every route in <code>apps/worker/src/index.ts</code> with its credential tier. The gate
+          Every route (defined in <code>apps/worker/src/routes/*.ts</code>, mounted by <code>apps/worker/src/index.ts</code>) with its credential tier. The gate
           lives in <code>apps/worker/src/gate.ts</code>; see section 5.
         </P>
         <table>

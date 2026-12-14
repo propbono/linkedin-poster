@@ -109,7 +109,7 @@ export async function verifyOAuthState(
 export interface TokenResponse {
   access_token: string;
   expires_in: number;
-  /** LinkedIn occasionally returns one; it is NOT stored (see `index.ts`). */
+  /** LinkedIn occasionally returns one; it is NOT stored (see `routes/auth.ts`). */
   refresh_token?: string;
   id_token?: string;
   scope?: string;
