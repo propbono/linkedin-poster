@@ -19,7 +19,9 @@ export function Dashboard() {
   });
 
   const all = posts.data ?? [];
-  const pending = all.filter((p) => p.status === 'PENDING');
+  // POSTING is the scheduler's short-lived in-flight claim; show it with pending
+  // so a post never vanishes from the list while it is being published.
+  const pending = all.filter((p) => p.status === 'PENDING' || p.status === 'POSTING');
   const problem = all.filter((p) => p.status === 'FAILED' || p.status === 'AUTH_NEEDED');
   const posted = all.filter((p) => p.status === 'POSTED');
 

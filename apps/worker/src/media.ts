@@ -1,4 +1,5 @@
 import type { Env } from './env';
+import { isTransientHttpStatus } from './errors';
 import {
   createUgcPost,
   registerImageUpload,
@@ -24,12 +25,20 @@ export type MediaStep = 'fetch' | 'store' | 'register' | 'upload' | 'share';
 
 export class MediaError extends Error {
   readonly step: MediaStep;
+  /**
+   * True when retrying later can plausibly succeed (network error, 429/5xx);
+   * false for permanent failures (bad image, 4xx rejection, missing binding).
+   * The scheduler uses this to choose PENDING+backoff vs FAILED.
+   */
+  readonly retryable: boolean;
 
-  constructor(step: MediaStep, message: string, status?: number) {
+  constructor(step: MediaStep, message: string, status?: number, retryable?: boolean) {
     super(message);
     this.name = 'MediaError';
     this.step = step;
     if (status !== undefined) (this as Error & { status?: number }).status = status;
+    this.retryable =
+      retryable ?? (status !== undefined ? isTransientHttpStatus(status) : true);
   }
 }
 
@@ -146,6 +155,8 @@ async function readImageBytes(res: Response, imageUrl: string, maxBytes: number)
       throw new MediaError(
         'fetch',
         `Image ${imageUrl} is ${n} bytes; the limit is ${maxBytes} bytes. Resize it and retry.`,
+        undefined,
+        false,
       );
     }
   }
@@ -167,6 +178,8 @@ async function readImageBytes(res: Response, imageUrl: string, maxBytes: number)
       throw new MediaError(
         'fetch',
         `Image ${imageUrl} is ${total} bytes; the limit is ${maxBytes} bytes. Resize it and retry.`,
+        undefined,
+        false,
       );
     }
     chunks.push(value);
@@ -197,6 +210,8 @@ export async function loadImageBinary(
       'store',
       'R2 binding "MEDIA" is not configured on this Worker, so image posts cannot be stored. ' +
         'Add the r2_buckets binding in apps/worker/wrangler.toml and redeploy.',
+      undefined,
+      false,
     );
   }
 
@@ -230,6 +245,7 @@ export async function loadImageBinary(
       'fetch',
       `Could not download image ${imageUrl} (HTTP ${res.status}). ` +
         'Use a public http(s) URL that returns the image directly.',
+      res.status,
     );
   }
 
@@ -238,12 +254,14 @@ export async function loadImageBinary(
     throw new MediaError(
       'fetch',
       `Unsupported image type "${contentType || 'unknown'}" for ${imageUrl}: LinkedIn accepts JPG, PNG and GIF.`,
+      undefined,
+      false,
     );
   }
 
   const bytes = await readImageBytes(res, imageUrl, MAX_IMAGE_BYTES);
   if (bytes.byteLength === 0) {
-    throw new MediaError('fetch', `Image ${imageUrl} is empty (0 bytes).`);
+    throw new MediaError('fetch', `Image ${imageUrl} is empty (0 bytes).`, undefined, false);
   }
 
   try {

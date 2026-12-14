@@ -3,6 +3,44 @@ import { Repo } from './db';
 import { createComment, createUgcPost } from './linkedin';
 import { publishImagePost } from './media';
 import { decryptToken } from './crypto';
+import { isTransientHttpStatus } from './errors';
+
+/**
+ * A POSTING claim older than this is treated as abandoned (a crashed or timed
+ * out run) and may be reclaimed by a later run, so a post can never be stranded
+ * in POSTING forever.
+ */
+export const CLAIM_STALE_MS = 10 * 60 * 1000;
+
+/** Transient failures tolerated before a post is marked FAILED. */
+export const MAX_PUBLISH_ATTEMPTS = 5;
+
+/** First retry delay; doubles per attempt (5m, 10m, 20m, 40m). */
+export const RETRY_BASE_DELAY_MS = 5 * 60 * 1000;
+
+/** Backoff before the next attempt after `attempt` transient failures (1-based). */
+export function retryDelayMs(attempt: number): number {
+  return RETRY_BASE_DELAY_MS * 2 ** Math.min(Math.max(attempt - 1, 0), 4);
+}
+
+export type PublishFailure = 'auth' | 'retryable' | 'permanent';
+
+/**
+ * Decide what a publish error means for the post:
+ *  - auth: 401/403 -> AUTH_NEEDED (re-enqueued when LinkedIn is reconnected).
+ *  - retryable: 408/425/429, 5xx, timeouts and network errors -> PENDING with
+ *    an attempt counter and backoff so a blip cannot kill the post.
+ *  - permanent: any other 4xx (400/413/422, ...) or a local error explicitly
+ *    marked non-retryable (unsupported image, missing R2 binding) -> FAILED.
+ */
+export function classifyPublishError(err: unknown): PublishFailure {
+  const e = err as (Error & { status?: number; retryable?: boolean }) | null;
+  const status = e?.status;
+  if (status === 401 || status === 403) return 'auth';
+  if (typeof e?.retryable === 'boolean') return e.retryable ? 'retryable' : 'permanent';
+  if (typeof status === 'number') return isTransientHttpStatus(status) ? 'retryable' : 'permanent';
+  return 'retryable';
+}
 
 export interface AuthState {
   accessToken: string;
@@ -43,6 +81,8 @@ export interface SchedulerResult {
   failed: number;
   authNeeded: number;
   skipped: number;
+  /** Posts left PENDING with a backoff after a transient error. */
+  retried: number;
   /** First comments published (subset of `posted`). */
   commentsPosted: number;
   /** First comments that failed after a successful publish. Never counted as `failed`. */
@@ -57,17 +97,27 @@ export interface SchedulerResult {
  * `image_url` run the media pipeline instead (download → R2 → register → upload
  * → share, see `media.ts`). Either way the post becomes POSTED only after the
  * share call succeeds, so a failed image post never looks published.
+ *
+ * Concurrency: each post is atomically claimed (`PENDING` → `POSTING`) before
+ * any LinkedIn call, so overlapping cron/manual runs cannot double-post. A
+ * `POSTING` row older than `CLAIM_STALE_MS` is treated as abandoned and may be
+ * reclaimed. Transient failures (408/425/429, 5xx, network errors) go back to
+ * `PENDING` with `publish_attempts` + `next_attempt_at` backoff, up to
+ * `MAX_PUBLISH_ATTEMPTS`; only permanent 4xx (and the cap) become `FAILED`.
  */
 export async function runScheduler(env: Env, now: Date = new Date()): Promise<SchedulerResult> {
   const repo = new Repo(env.DB);
   await repo.init();
 
-  const due = await repo.getDuePosts(now.toISOString());
+  const nowISO = now.toISOString();
+  const staleBeforeISO = new Date(now.getTime() - CLAIM_STALE_MS).toISOString();
+  const due = await repo.getDuePosts(nowISO, staleBeforeISO);
   const result: SchedulerResult = {
     posted: 0,
     failed: 0,
     authNeeded: 0,
     skipped: 0,
+    retried: 0,
     commentsPosted: 0,
     commentsFailed: 0,
   };
@@ -84,6 +134,15 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
     if (result.posted >= remaining) {
       result.skipped++;
       continue; // leave PENDING; it will be picked up on a later run/day
+    }
+    // Claim before publishing: two overlapping runs can both read the same
+    // PENDING row, but the atomic UPDATE lets only one of them flip it to
+    // POSTING. If the claim did not match (another run owns it, or it was
+    // posted/edited meanwhile) this run must not touch LinkedIn.
+    const claimed = await repo.claimForPublish(post.id, nowISO, staleBeforeISO);
+    if (!claimed) {
+      result.skipped++;
+      continue;
     }
     if (!auth || !auth.accessToken || !auth.personUrn) {
       await repo.setStatus(post.id, 'AUTH_NEEDED', 'LinkedIn not connected');
@@ -122,12 +181,23 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
       }
       result.posted++;
     } catch (err) {
-      const status = (err as Error & { status?: number }).status;
-      if (status === 401 || status === 403) {
+      const failure = classifyPublishError(err);
+      const message = (err as Error).message;
+      if (failure === 'auth') {
         await repo.setStatus(post.id, 'AUTH_NEEDED', 'LinkedIn token expired or revoked');
         result.authNeeded++;
+      } else if (failure === 'retryable') {
+        const attempts = (post.publish_attempts ?? 0) + 1;
+        if (attempts >= MAX_PUBLISH_ATTEMPTS) {
+          await repo.setStatus(post.id, 'FAILED', `Gave up after ${attempts} attempts: ${message}`);
+          result.failed++;
+        } else {
+          const nextAttemptAt = new Date(now.getTime() + retryDelayMs(attempts)).toISOString();
+          await repo.scheduleRetry(post.id, attempts, message, nextAttemptAt);
+          result.retried++;
+        }
       } else {
-        await repo.setStatus(post.id, 'FAILED', (err as Error).message);
+        await repo.setStatus(post.id, 'FAILED', message);
         result.failed++;
       }
       continue;

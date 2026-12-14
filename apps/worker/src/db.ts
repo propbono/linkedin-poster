@@ -1,5 +1,6 @@
 import {
   DEFAULT_SETTINGS,
+  normalizeScheduledAt,
   type FirstCommentStatus,
   type Post,
   type PostStatus,
@@ -18,7 +19,7 @@ export const LOGIN_ATTEMPT_SCHEMA_STATEMENTS = [
 ];
 
 export const SCHEMA_STATEMENTS = [
-  'CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, markdown TEXT NOT NULL, rendered_text TEXT NOT NULL, char_count INTEGER NOT NULL, has_link_card INTEGER NOT NULL DEFAULT 0, link_url TEXT, image_url TEXT, image_r2_key TEXT, linkedin_asset_urn TEXT, author_urn TEXT, scheduled_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'PENDING\', linkedin_post_id TEXT, linkedin_post_urn TEXT, error_log TEXT, posted_at TEXT, first_comment TEXT, first_comment_text TEXT, first_comment_status TEXT, first_comment_error TEXT, first_comment_id TEXT, first_comment_posted_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, markdown TEXT NOT NULL, rendered_text TEXT NOT NULL, char_count INTEGER NOT NULL, has_link_card INTEGER NOT NULL DEFAULT 0, link_url TEXT, image_url TEXT, image_r2_key TEXT, linkedin_asset_urn TEXT, author_urn TEXT, scheduled_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'PENDING\', publish_attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, linkedin_post_id TEXT, linkedin_post_urn TEXT, error_log TEXT, posted_at TEXT, first_comment TEXT, first_comment_text TEXT, first_comment_status TEXT, first_comment_error TEXT, first_comment_id TEXT, first_comment_posted_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
   'CREATE INDEX IF NOT EXISTS idx_posts_status_scheduled ON posts (status, scheduled_at)',
   'CREATE INDEX IF NOT EXISTS idx_posts_posted_at ON posts (posted_at)',
   'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)',
@@ -30,7 +31,8 @@ export const SCHEMA_STATEMENTS = [
 /**
  * Additive column migrations for databases created before the column existed
  * (a `CREATE TABLE IF NOT EXISTS` never alters an existing table). Authoritative
- * copy: `migrations/0004_first_comment.sql`.
+ * copies: `migrations/0004_first_comment.sql` (first comment) and
+ * `migrations/0005_publish_retry.sql` (claim/retry bookkeeping).
  *
  * SQLite has no `ADD COLUMN IF NOT EXISTS`, so `Repo.init()` reads the live
  * schema (`PRAGMA table_info(posts)`) and only runs the ALTER for a column
@@ -43,6 +45,8 @@ export const POST_COLUMN_MIGRATIONS = [
   'ALTER TABLE posts ADD COLUMN first_comment_error TEXT',
   'ALTER TABLE posts ADD COLUMN first_comment_id TEXT',
   'ALTER TABLE posts ADD COLUMN first_comment_posted_at TEXT',
+  'ALTER TABLE posts ADD COLUMN publish_attempts INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE posts ADD COLUMN next_attempt_at TEXT',
 ];
 
 /**
@@ -70,6 +74,8 @@ interface PostRow {
   author_urn: string | null;
   scheduled_at: string;
   status: PostStatus;
+  publish_attempts: number | null;
+  next_attempt_at: string | null;
   linkedin_post_id: string | null;
   linkedin_post_urn: string | null;
   error_log: string | null;
@@ -98,6 +104,8 @@ function rowToPost(r: PostRow): Post {
     author_urn: r.author_urn,
     scheduled_at: r.scheduled_at,
     status: r.status,
+    publish_attempts: r.publish_attempts ?? 0,
+    next_attempt_at: r.next_attempt_at ?? null,
     linkedin_post_id: r.linkedin_post_id,
     linkedin_post_urn: r.linkedin_post_urn,
     error_log: r.error_log,
@@ -174,6 +182,10 @@ export class Repo {
   async createPost(data: CreatePostData): Promise<Post> {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
+    // Defense in depth: the HTTP layer already normalized + validated, but every
+    // write path must store the same UTC ISO form the due-query compares against.
+    const scheduledAt = normalizeScheduledAt(data.scheduled_at);
+    if (!scheduledAt) throw new Error(`Invalid scheduled_at date: ${data.scheduled_at}`);
     await this.db
       .prepare(
         `INSERT INTO posts
@@ -190,7 +202,7 @@ export class Repo {
         data.link_url,
         data.image_url ?? null,
         data.author_urn,
-        data.scheduled_at,
+        scheduledAt,
         data.first_comment ?? null,
         data.first_comment_text ?? null,
         now,
@@ -219,7 +231,7 @@ export class Repo {
       result = await this.db
         .prepare(
           `SELECT * FROM posts
-           ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'AUTH_NEEDED' THEN 1 WHEN 'FAILED' THEN 2 ELSE 3 END,
+           ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'POSTING' THEN 0 WHEN 'AUTH_NEEDED' THEN 1 WHEN 'FAILED' THEN 2 ELSE 3 END,
                     scheduled_at ASC`,
         )
         .all<PostRow>();
@@ -227,13 +239,85 @@ export class Repo {
     return (result.results ?? []).map(rowToPost);
   }
 
-  /** Posts that are due: PENDING and scheduled_at <= now. */
-  async getDuePosts(nowISO: string): Promise<Post[]> {
+  /**
+   * Posts due for a publish attempt: PENDING (or a stale POSTING abandoned by a
+   * crashed run, claimed longer ago than `staleBeforeISO`) whose scheduled_at
+   * has passed and whose retry backoff has elapsed.
+   *
+   * The string comparisons are safe because scheduled_at and next_attempt_at
+   * are always stored as normalized UTC ISO strings (see `normalizeScheduledAt`).
+   */
+  async getDuePosts(nowISO: string, staleBeforeISO: string): Promise<Post[]> {
     const result = await this.db
-      .prepare(`SELECT * FROM posts WHERE status = 'PENDING' AND scheduled_at <= ? ORDER BY scheduled_at ASC`)
-      .bind(nowISO)
+      .prepare(
+        `SELECT * FROM posts
+         WHERE (status = 'PENDING' OR (status = 'POSTING' AND updated_at <= ?))
+           AND scheduled_at <= ?
+           AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+         ORDER BY scheduled_at ASC`,
+      )
+      .bind(staleBeforeISO, nowISO, nowISO)
       .all<PostRow>();
     return (result.results ?? []).map(rowToPost);
+  }
+
+  /**
+   * Atomically claim a due post for publishing before any LinkedIn call.
+   *
+   * The UPDATE is the lock: exactly one concurrent scheduler run sees
+   * `meta.changes === 1` for a PENDING row (or for a POSTING row older than the
+   * stale-claim cutoff, i.e. abandoned by a crashed run). Everyone else gets
+   * false and must not publish.
+   */
+  async claimForPublish(id: string, nowISO: string, staleBeforeISO: string): Promise<boolean> {
+    const res = await this.db
+      .prepare(
+        `UPDATE posts SET status = 'POSTING', updated_at = ?
+         WHERE id = ? AND (status = 'PENDING' OR (status = 'POSTING' AND updated_at <= ?))`,
+      )
+      .bind(nowISO, id, staleBeforeISO)
+      .run();
+    return (res.meta?.changes ?? 0) > 0;
+  }
+
+  /**
+   * Record a transient publish failure: back to PENDING with an incremented
+   * attempt counter and a backoff, so the scheduler re-picks it later. `FAILED`
+   * stays reserved for permanent errors (permanent 4xx, or the retry cap).
+   */
+  async scheduleRetry(
+    id: string,
+    attempts: number,
+    errorLog: string,
+    nextAttemptAtISO: string,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    await this.db
+      .prepare(
+        `UPDATE posts
+         SET status = 'PENDING', publish_attempts = ?, error_log = ?, next_attempt_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(attempts, errorLog, nextAttemptAtISO, now, id)
+      .run();
+  }
+
+  /**
+   * Re-enqueue posts parked in AUTH_NEEDED once LinkedIn is reconnected (the
+   * OAuth callback calls this after storing the new token), so they publish on
+   * the next scheduler run without a manual edit.
+   */
+  async requeueAuthNeeded(): Promise<number> {
+    const now = new Date().toISOString();
+    const res = await this.db
+      .prepare(
+        `UPDATE posts
+         SET status = 'PENDING', error_log = NULL, next_attempt_at = NULL, updated_at = ?
+         WHERE status = 'AUTH_NEEDED'`,
+      )
+      .bind(now)
+      .run();
+    return res.meta?.changes ?? 0;
   }
 
   /**
@@ -244,7 +328,7 @@ export class Repo {
   async updatePost(
     id: string,
     data: Partial<CreatePostData>,
-  ): Promise<{ post: Post } | { error: string; status: 404 | 409 }> {
+  ): Promise<{ post: Post } | { error: string; status: 400 | 404 | 409 }> {
     const existing = await this.getPost(id);
     if (!existing) return { error: 'Post not found', status: 404 };
     if (existing.status === 'POSTED') {
@@ -258,7 +342,14 @@ export class Repo {
     const has_link_card = data.has_link_card ?? existing.has_link_card;
     const link_url = data.link_url === undefined ? existing.link_url : data.link_url;
     const image_url = data.image_url === undefined ? existing.image_url : data.image_url;
-    const scheduled_at = data.scheduled_at ?? existing.scheduled_at;
+    let scheduled_at = existing.scheduled_at;
+    if (data.scheduled_at !== undefined) {
+      const normalized = normalizeScheduledAt(data.scheduled_at);
+      if (!normalized) {
+        return { error: `Invalid scheduled_at date: ${data.scheduled_at}`, status: 400 };
+      }
+      scheduled_at = normalized;
+    }
     const author_urn = data.author_urn === undefined ? existing.author_urn : data.author_urn;
     const first_comment =
       data.first_comment === undefined ? existing.first_comment : data.first_comment;
@@ -398,10 +489,17 @@ export class Repo {
     const rows = await this.db
       .prepare(`SELECT status, COUNT(*) AS c FROM posts GROUP BY status`)
       .all<{ status: PostStatus; c: number }>();
-    const counts: Record<string, number> = { PENDING: 0, POSTED: 0, FAILED: 0, AUTH_NEEDED: 0 };
+    const counts: Record<string, number> = {
+      PENDING: 0,
+      POSTING: 0,
+      POSTED: 0,
+      FAILED: 0,
+      AUTH_NEEDED: 0,
+    };
     for (const r of rows.results ?? []) counts[r.status] = r.c;
     return {
       pending: counts['PENDING'] ?? 0,
+      posting: counts['POSTING'] ?? 0,
       posted: counts['POSTED'] ?? 0,
       failed: counts['FAILED'] ?? 0,
       auth_needed: counts['AUTH_NEEDED'] ?? 0,

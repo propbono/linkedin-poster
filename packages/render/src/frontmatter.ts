@@ -52,6 +52,33 @@ export function parseFrontmatter(
   return { data, bodyLines: lines.slice(close + 1) };
 }
 
+/**
+ * Normalize a `scheduled_at` value to a millisecond-precision UTC ISO string.
+ *
+ * The queue query compares `scheduled_at <= now` as strings in D1, so every
+ * stored value must share one UTC format (`2026-12-01T09:00:00.000Z`): an
+ * offset like `-05:00` or a whole-minute `...Z` without milliseconds would
+ * otherwise sort against the cutoff at the wrong instant (early or late).
+ *
+ * Zone-less date/time strings (`2026-12-01T09:00`, `2026-12-01 09:00`) are
+ * interpreted as UTC — the worker and cron run in UTC, so treating them as the
+ * machine's local zone would make the result environment-dependent. Returns
+ * `null` when the value cannot be parsed (callers reject it).
+ */
+export function normalizeScheduledAt(value: string): string | null {
+  let candidate = value.trim();
+  if (candidate === '') return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(candidate)) {
+    candidate = `${candidate}T00:00:00Z`;
+  } else {
+    if (!candidate.includes('T')) candidate = candidate.replace(' ', 'T');
+    if (!/[zZ]$|[+-]\d{2}:?\d{2}$/.test(candidate)) candidate = `${candidate}Z`;
+  }
+  const ms = Date.parse(candidate);
+  if (Number.isNaN(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
 /** Normalize the scheduled_at from frontmatter (accepts a few common keys/forms). */
 export function extractScheduledAt(frontmatter: Record<string, string>): string | undefined {
   const raw =
