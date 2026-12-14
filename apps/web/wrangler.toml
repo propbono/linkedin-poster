@@ -1,7 +1,6 @@
 # Cloudflare Pages project config for the static frontend.
-# Build and deploy per the README "Deploying to production" runbook. VITE_API_URL
-# is baked into the bundle at build time, so build with --force (turbo.json does
-# not declare it — a cached build would ship a stale worker URL).
+# Build and deploy per the README "Deploying to production" runbook (which
+# covers the VITE_API_URL build-time cache-input details).
 name = "linkedin-poster-web"
 pages_build_output_dir = "dist"
 compatibility_date = "2025-01-01"
