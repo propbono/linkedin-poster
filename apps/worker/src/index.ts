@@ -4,6 +4,7 @@ import { cors } from 'hono/cors';
 import {
   LINKEDIN_MAX_CHARS,
   LINKEDIN_MAX_COMMENT_CHARS,
+  normalizeScheduledAt,
   renderMarkdown,
   splitMarkdownFile,
   type AIAction,
@@ -65,10 +66,19 @@ app.use('*', authGate);
 
 const AI_ACTIONS: AIAction[] = ['draft', 'rewrite', 'shorten', 'tone', 'hook'];
 
-function validateScheduledAt(value: unknown): string | null {
-  if (typeof value !== 'string' || value.trim() === '') return 'scheduled_at must be an ISO string';
-  if (Number.isNaN(Date.parse(value))) return `Invalid scheduled_at date: ${value}`;
-  return null;
+/**
+ * Validate a `scheduled_at` input and normalize it to a UTC ISO string. The
+ * normalized form is what must be stored: `getDuePosts` compares it as a string
+ * against `now.toISOString()`, so offsets and missing milliseconds would
+ * otherwise publish early, late, or a cron tick off.
+ */
+function validateScheduledAt(value: unknown): { iso: string } | { error: string } {
+  if (typeof value !== 'string' || value.trim() === '') {
+    return { error: 'scheduled_at must be an ISO string' };
+  }
+  const iso = normalizeScheduledAt(value);
+  if (!iso) return { error: `Invalid scheduled_at date: ${value}` };
+  return { iso };
 }
 
 interface RenderOutput {
@@ -237,9 +247,9 @@ async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<str
     const item = items[i]!;
     const markdown = typeof item.markdown === 'string' ? item.markdown : '';
     const scheduled = item.scheduled_at ?? defaultScheduled;
-    const scheduleError = validateScheduledAt(scheduled);
-    if (scheduleError) {
-      errors.push({ index: i, error: scheduleError });
+    const schedule = validateScheduledAt(scheduled);
+    if ('error' in schedule) {
+      errors.push({ index: i, error: schedule.error });
       continue;
     }
     const imageUrl = item.image_url;
@@ -265,7 +275,7 @@ async function handleCreatePosts(c: Context<{ Bindings: Env }>, body: Record<str
       link_url: rendered.out.link_url,
       image_url: rendered.out.image_url,
       author_urn: authorUrn,
-      scheduled_at: scheduled as string,
+      scheduled_at: schedule.iso,
       first_comment: comment.out.first_comment,
       first_comment_text: comment.out.first_comment_text,
     };
@@ -476,6 +486,9 @@ app.get('/api/auth/callback', async (c) => {
       token_expires_at: expiresAt,
       connected_at: new Date().toISOString(),
     });
+    // A fresh token unblocks posts parked in AUTH_NEEDED: put them back in the
+    // queue so the next scheduler run publishes them without a manual edit.
+    await repo.requeueAuthNeeded();
 
     return c.redirect(`${appUrl}/auth/success`);
   } catch (err) {
@@ -497,8 +510,8 @@ app.get('/api/posts', async (c) => {
   await repo.init();
   const statusParam = c.req.query('status');
   const posts = await repo.listPosts(
-    statusParam && ['PENDING', 'POSTED', 'FAILED', 'AUTH_NEEDED'].includes(statusParam)
-      ? (statusParam as 'PENDING' | 'POSTED' | 'FAILED' | 'AUTH_NEEDED')
+    statusParam && ['PENDING', 'POSTING', 'POSTED', 'FAILED', 'AUTH_NEEDED'].includes(statusParam)
+      ? (statusParam as 'PENDING' | 'POSTING' | 'POSTED' | 'FAILED' | 'AUTH_NEEDED')
       : undefined,
   );
   return c.json({ posts });
@@ -578,9 +591,9 @@ async function handleUploadPosts(c: Context<{ Bindings: Env }>, body: Record<str
   for (let i = 0; i < posts.length; i++) {
     const draft = posts[i]!;
     const scheduled = draft.scheduled_at ?? defaultScheduled;
-    const scheduleError = validateScheduledAt(scheduled);
-    if (scheduleError) {
-      errors.push({ index: i, error: scheduleError });
+    const schedule = validateScheduledAt(scheduled);
+    if ('error' in schedule) {
+      errors.push({ index: i, error: schedule.error });
       continue;
     }
     const rendered = renderForPost(draft.markdown, draft.image);
@@ -602,7 +615,7 @@ async function handleUploadPosts(c: Context<{ Bindings: Env }>, body: Record<str
         link_url: rendered.out.link_url,
         image_url: rendered.out.image_url,
         author_urn: authorUrn,
-        scheduled_at: scheduled as string,
+        scheduled_at: schedule.iso,
         first_comment: comment.out.first_comment,
         first_comment_text: comment.out.first_comment_text,
       }),
@@ -672,9 +685,9 @@ app.patch('/api/posts/:id', async (c) => {
     updates.link_url = link.link_url;
   }
   if (body['scheduled_at'] !== undefined) {
-    const err = validateScheduledAt(body['scheduled_at']);
-    if (err) return c.json({ error: err }, 400);
-    updates.scheduled_at = body['scheduled_at'];
+    const schedule = validateScheduledAt(body['scheduled_at']);
+    if ('error' in schedule) return c.json({ error: schedule.error }, 400);
+    updates.scheduled_at = schedule.iso;
   }
   if (body['first_comment'] !== undefined) {
     const comment = renderFirstComment(body['first_comment']);

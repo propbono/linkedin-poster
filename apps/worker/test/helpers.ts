@@ -132,38 +132,77 @@ function parseValues(fragment: string, binds: unknown[], start: number): { value
 }
 
 /**
- * In-memory D1 stand-in with a real `posts` table and `settings` store.
+ * In-memory D1 stand-in with a real `posts` table, `settings` store and
+ * `oauth_states` table.
  *
  * Models exactly the statements `src/db.ts` issues for the post lifecycle (the
- * scheduler path plus create/read/update), so publishing, first-comment and
- * failure-isolation behaviour can be tested without workerd. Anything else is a
- * successful no-op.
+ * claim/retry scheduler path plus create/read/update) and the OAuth state
+ * handshake, so publishing, first-comment, retry and reconnect behaviour can be
+ * tested without workerd. Anything else is a successful no-op.
  */
 export function createPostDB(
   seed: FakePostRow[] = [],
   settings: Record<string, string> = {},
-): D1Database & { posts: Map<string, FakePostRow>; settings: Map<string, string> } {
+): D1Database & {
+  posts: Map<string, FakePostRow>;
+  settings: Map<string, string>;
+  oauthStates: Map<string, string>;
+} {
   const posts = new Map<string, FakePostRow>(seed.map((row) => [row.id, { ...row }]));
   const settingsMap = new Map<string, string>(Object.entries(settings));
-  const ok = { success: true, meta: {}, results: [] };
+  const oauthStates = new Map<string, string>();
+  const ok = { success: true, meta: { changes: 0 }, results: [] as unknown[] };
 
   const selectRows = (sql: string, binds: unknown[]): FakePostRow[] => {
     let rows = [...posts.values()];
-    if (/status\s*=\s*'PENDING'/i.test(sql)) rows = rows.filter((r) => r['status'] === 'PENDING');
-    if (/status\s*=\s*'POSTED'/i.test(sql)) rows = rows.filter((r) => r['status'] === 'POSTED');
-    if (/scheduled_at\s*<=\s*\?/i.test(sql)) {
-      const cutoff = String(binds[0]);
-      rows = rows.filter((r) => String(r['scheduled_at']) <= cutoff);
+    if (/status = 'PENDING' OR \(status = 'POSTING' AND updated_at <= \?\)/i.test(sql)) {
+      // The due-posts query: bind order is staleCutoff, nowISO, nowISO.
+      const staleBefore = String(binds[0]);
+      const nowISO = String(binds[1]);
+      rows = rows.filter(
+        (r) =>
+          (r['status'] === 'PENDING' ||
+            (r['status'] === 'POSTING' && String(r['updated_at'] ?? '') <= staleBefore)) &&
+          String(r['scheduled_at']) <= nowISO &&
+          (r['next_attempt_at'] == null || String(r['next_attempt_at']) <= nowISO),
+      );
+    } else {
+      if (/WHERE status = \?/i.test(sql) && typeof binds[0] === 'string') {
+        rows = rows.filter((r) => r['status'] === binds[0]);
+      }
+      if (/status\s*=\s*'PENDING'/i.test(sql)) rows = rows.filter((r) => r['status'] === 'PENDING');
+      if (/status\s*=\s*'POSTED'/i.test(sql)) rows = rows.filter((r) => r['status'] === 'POSTED');
+      if (/scheduled_at\s*<=\s*\?/i.test(sql)) {
+        const cutoff = String(binds[binds.length - 1]);
+        rows = rows.filter((r) => String(r['scheduled_at']) <= cutoff);
+      }
     }
-    if (/WHERE id = \?/i.test(sql)) rows = rows.filter((r) => r['id'] === String(binds[0]));
     if (/substr\(posted_at, 1, 10\) = \?/i.test(sql)) {
       const day = String(binds[0]);
       rows = rows.filter((r) => String(r['posted_at'] ?? '').slice(0, 10) === day);
+    }
+    if (/WHERE id = \?/i.test(sql)) {
+      const id = String(binds[binds.length - 1]);
+      rows = rows.filter((r) => r['id'] === id);
     }
     return rows.sort((a, b) => String(a['scheduled_at']).localeCompare(String(b['scheduled_at'])));
   };
 
   const applyUpdate = (sql: string, binds: unknown[]): number => {
+    // Claim: UPDATE posts SET status = 'POSTING', updated_at = ?
+    //   WHERE id = ? AND (status = 'PENDING' OR (status = 'POSTING' AND updated_at <= ?))
+    if (/SET status = 'POSTING'/i.test(sql)) {
+      const [nowISO, id, staleBefore] = binds as [string, string, string];
+      const row = posts.get(String(id));
+      if (!row) return 0;
+      const claimable =
+        row['status'] === 'PENDING' ||
+        (row['status'] === 'POSTING' && String(row['updated_at'] ?? '') <= String(staleBefore));
+      if (!claimable) return 0;
+      row['status'] = 'POSTING';
+      row['updated_at'] = nowISO;
+      return 1;
+    }
     const parts = /SET\s+([\s\S]*?)\s+WHERE\s+([\s\S]*)$/i.exec(sql);
     if (!parts) return 0;
     const updates: Record<string, unknown> = {};
@@ -189,6 +228,7 @@ export function createPostDB(
   const db = {
     posts,
     settings: settingsMap,
+    oauthStates,
     prepare(sql: string) {
       let binds: unknown[] = [];
       const statement = {
@@ -209,15 +249,23 @@ export function createPostDB(
               });
               posts.set(String(row['id']), row);
             }
-            return ok;
+            return { ...ok, meta: { changes: 1 } };
           }
           if (/UPDATE posts/i.test(sql)) {
-            applyUpdate(sql, binds);
-            return ok;
+            const changes = applyUpdate(sql, binds);
+            return { ...ok, meta: { changes } };
           }
           if (/INSERT INTO settings/i.test(sql)) {
             settingsMap.set(String(binds[0]), String(binds[1]));
-            return ok;
+            return { ...ok, meta: { changes: 1 } };
+          }
+          if (/INSERT INTO oauth_states/i.test(sql)) {
+            oauthStates.set(String(binds[0]), String(binds[2]));
+            return { ...ok, meta: { changes: 1 } };
+          }
+          if (/DELETE FROM oauth_states WHERE state = \?/i.test(sql)) {
+            oauthStates.delete(String(binds[0]));
+            return { ...ok, meta: { changes: 1 } };
           }
           // CREATE TABLE / CREATE INDEX / ALTER TABLE / DELETE.
           return ok;
@@ -230,6 +278,10 @@ export function createPostDB(
           if (/FROM settings/i.test(sql)) {
             const value = settingsMap.get(String(binds[0]));
             return value === undefined ? null : { value };
+          }
+          if (/FROM oauth_states WHERE state = \?/i.test(sql)) {
+            const expires = oauthStates.get(String(binds[0]));
+            return expires === undefined ? null : { expires_at: expires };
           }
           if (/FROM posts/i.test(sql)) {
             if (/COUNT\(\*\)/i.test(sql)) return { c: selectRows(sql, binds).length };
@@ -244,6 +296,7 @@ export function createPostDB(
   return db as unknown as D1Database & {
     posts: Map<string, FakePostRow>;
     settings: Map<string, string>;
+    oauthStates: Map<string, string>;
   };
 }
 

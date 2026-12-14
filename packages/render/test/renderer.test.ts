@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { renderMarkdown } from '../src/renderer';
-import { splitMarkdownFile, parseFrontmatter, extractImage } from '../src/frontmatter';
+import {
+  splitMarkdownFile,
+  parseFrontmatter,
+  extractImage,
+  normalizeScheduledAt,
+} from '../src/frontmatter';
 import { toLittleText } from '../src/little-text';
 import { LINKEDIN_MAX_CHARS, LINKEDIN_MAX_COMMENT_CHARS } from '../src/types';
 
@@ -253,5 +258,26 @@ describe('toLittleText', () => {
   it('escapes reserved characters but keeps hashtags and mentions', () => {
     const out = toLittleText('#tag @name (parens)');
     expect(out).toBe('#tag @name \\(parens\\)');
+  });
+});
+
+describe('normalizeScheduledAt', () => {
+  it('converts every accepted form to millisecond-precision UTC ISO', () => {
+    // Offsets must resolve to the true UTC instant (a raw string compare would
+    // place them hours early or late); whole-minute Z strings gain .000.
+    expect(normalizeScheduledAt('2026-12-01T00:00:00-05:00')).toBe('2026-12-01T05:00:00.000Z');
+    expect(normalizeScheduledAt('2026-12-01T09:00:00+05:00')).toBe('2026-12-01T04:00:00.000Z');
+    expect(normalizeScheduledAt('2026-12-01T09:00:00Z')).toBe('2026-12-01T09:00:00.000Z');
+  });
+
+  it('treats zone-less values as UTC', () => {
+    expect(normalizeScheduledAt('2026-12-01T09:00')).toBe('2026-12-01T09:00:00.000Z');
+    expect(normalizeScheduledAt('2026-12-01 09:00')).toBe('2026-12-01T09:00:00.000Z');
+    expect(normalizeScheduledAt('2026-12-01')).toBe('2026-12-01T00:00:00.000Z');
+  });
+
+  it('returns null for values that parse to NaN', () => {
+    expect(normalizeScheduledAt('not-a-date')).toBeNull();
+    expect(normalizeScheduledAt('   ')).toBeNull();
   });
 });

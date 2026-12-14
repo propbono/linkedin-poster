@@ -123,8 +123,10 @@ const postsCreateRes = `{
       "image_r2_key": null,
       "linkedin_asset_urn": null,
       "author_urn": "urn:li:person:abc123",
-      "scheduled_at": "2026-12-01T10:00:00Z",
+      "scheduled_at": "2026-12-01T10:00:00.000Z",
       "status": "PENDING",
+      "publish_attempts": 0,
+      "next_attempt_at": null,
       "linkedin_post_id": null,
       "linkedin_post_urn": null,
       "error_log": null,
@@ -194,6 +196,7 @@ const deleteRes = `{ "ok": true }`;
 
 const statsRes = `{
   "pending": 3,
+  "posting": 0,
   "posted": 12,
   "failed": 0,
   "auth_needed": 0,
@@ -299,14 +302,14 @@ const endpoints: EndpointRow[] = [
   { method: 'POST', path: '/api/auth/logout', purpose: 'Acknowledge logout (tokens are stateless; the client drops it).', auth: 'Session' },
   { method: 'GET', path: '/api/auth/status', purpose: 'LinkedIn connection status (connected, person_urn, expiry).', auth: 'Session' },
   { method: 'POST', path: '/api/auth/disconnect', purpose: 'Clear the stored LinkedIn token.', auth: 'Session' },
-  { method: 'GET', path: '/api/posts', purpose: 'List posts (optional ?status=PENDING|POSTED|FAILED|AUTH_NEEDED).', auth: 'Session' },
+  { method: 'GET', path: '/api/posts', purpose: 'List posts (optional ?status=PENDING|POSTING|POSTED|FAILED|AUTH_NEEDED).', auth: 'Session' },
   { method: 'GET', path: '/api/posts/:id', purpose: 'Get a single post.', auth: 'Session' },
   { method: 'POST', path: '/api/posts', purpose: 'Create one or many posts from JSON.', auth: 'Session' },
   { method: 'POST', path: '/api/posts/parse', purpose: 'Parse a Markdown file and return rendered previews (no save).', auth: 'Session' },
   { method: 'POST', path: '/api/posts/upload', purpose: 'Parse a Markdown file and create the posts.', auth: 'Session' },
   { method: 'PATCH', path: '/api/posts/:id', purpose: 'Update markdown, first_comment, scheduled_at and/or image_url (rejects POSTED posts, 409).', auth: 'Session' },
   { method: 'DELETE', path: '/api/posts/:id', purpose: 'Delete a post (rejects POSTED posts, 409).', auth: 'Session' },
-  { method: 'GET', path: '/api/stats', purpose: 'Queue stats: pending/posted/failed/auth_needed + daily cap.', auth: 'Session' },
+  { method: 'GET', path: '/api/stats', purpose: 'Queue stats: pending/posting/posted/failed/auth_needed + daily cap.', auth: 'Session' },
   { method: 'GET', path: '/api/settings', purpose: 'Read user settings.', auth: 'Session' },
   { method: 'PUT', path: '/api/settings', purpose: 'Update user settings.', auth: 'Session' },
   { method: 'POST', path: '/api/ai', purpose: 'AI draft/rewrite/shorten/tone/hook.', auth: 'Session' },
@@ -337,7 +340,7 @@ const cliFlags = [
   ['--token <token>', 'Existing session token, sent as Authorization: Bearer.', 'LINKEDIN_POSTER_TOKEN'],
   ['--agent-token <tok>', 'AGENT_TOKEN; `add` then uses the /api/agent/* routes.', 'AGENT_TOKEN'],
   ['--at <iso>', 'Default scheduled_at for `add` (file mode); required for `add --markdown`.', 'unset'],
-  ['--status <s>', 'Filter for `list` (PENDING/POSTED/FAILED/AUTH_NEEDED).', 'unset'],
+  ['--status <s>', 'Filter for `list` (PENDING/POSTING/POSTED/FAILED/AUTH_NEEDED).', 'unset'],
   ['--markdown <text>', 'Inline Markdown for `add` instead of a file.', 'unset'],
 ] as const;
 
@@ -403,8 +406,10 @@ export function Docs() {
             written in the body as <code>![alt](url)</code> is equivalent; set only one of the two.
           </li>
           <li>
-            <code>"YYYY-MM-DD HH:MM"</code> is normalized to <code>"YYYY-MM-DDTHH:MM"</code>; a
-            date-only value (<code>YYYY-MM-DD</code>) is treated as midnight UTC.
+            <code>scheduled_at</code> is stored as a millisecond-precision UTC ISO timestamp
+            (<code>…:00.000Z</code>). Offsets (<code>±HH:MM</code>) are converted to UTC;
+            <code>"YYYY-MM-DD HH:MM"</code> is treated as UTC; a date-only value
+            (<code>YYYY-MM-DD</code>) is treated as midnight UTC.
           </li>
           <li>
             <code>first_comment</code> — optional Markdown for one comment published
@@ -475,9 +480,13 @@ export function Docs() {
           </li>
           <li>
             Publishing an image is three LinkedIn calls (register upload, upload the binary, create
-            the share with <code>shareMedia</code>). If any of them fails the post is marked{' '}
-            <code>FAILED</code> with the failing step in <code>error_log</code> — it is never marked{' '}
-            <code>POSTED</code>. Unsupported: video, documents/carousels, AI images, resizing.
+            the share with <code>shareMedia</code>). A permanent failure (unsupported image,
+            missing <code>MEDIA</code> binding, a permanent 4xx) marks the post <code>FAILED</code>{' '}
+            with the failing step in <code>error_log</code>; transient failures (network, timeout,{' '}
+            <code>429</code>/<code>5xx</code>) are retried with a backoff, and a <code>401</code>/
+            <code>403</code> parks it in <code>AUTH_NEEDED</code>. The post is never marked{' '}
+            <code>POSTED</code> until the share succeeds. Unsupported: video, documents/carousels,
+            AI images, resizing.
           </li>
         </ul>
       </Section>
@@ -561,7 +570,7 @@ export function Docs() {
         <Code>{agentPostsReq}</Code>
 
         <H3>GET /api/posts</H3>
-        <P>List posts, optionally filtered with <code>?status=PENDING|POSTED|FAILED|AUTH_NEEDED</code>.</P>
+        <P>List posts, optionally filtered with <code>?status=PENDING|POSTING|POSTED|FAILED|AUTH_NEEDED</code>.</P>
         <P>Response:</P>
         <Code>{getPostsRes}</Code>
 

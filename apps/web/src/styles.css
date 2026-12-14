@@ -205,6 +205,7 @@ textarea:focus, input:focus, select:focus { outline: 2px solid #d0e3f5; border-c
   color: var(--muted);
 }
 .status-pill.PENDING { background: #e8f1fb; color: var(--accent); }
+.status-pill.POSTING { background: #e8f1fb; color: var(--accent); }
 .status-pill.POSTED { background: #e6f4ea; color: var(--ok); }
 .status-pill.FAILED { background: #fdecec; color: var(--danger); }
 .status-pill.AUTH_NEEDED { background: #fff4e5; color: #9a6700; }

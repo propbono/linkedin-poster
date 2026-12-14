@@ -244,10 +244,14 @@ share) and `apps/worker/src/linkedin.ts` (the individual calls).
   create/edit/upload time instead of being silently dropped.
 - **No alt text.** The `feedshare-image` path has no reliable alt-text field, so
   alt text is not sent and is not claimed in the types, UI or docs.
-- **Failures are per step and never fake a publish:** a failed download, R2
-  write, registration, binary upload or share sets the post to `FAILED` with the
-  failing step in `error_log` (`MediaError.step`). A 401/403 parks it in
-  `AUTH_NEEDED`. The post becomes `POSTED` only after the share call succeeds.
+- **Failures are per step and never fake a publish:** a permanent failure
+  (unsupported image type, missing `MEDIA` binding, a permanent 4xx rejection)
+  sets the post to `FAILED` with the failing step in `error_log`
+  (`MediaError.step`). Transient failures (network error, timeout, `429`/`5xx`)
+  are retried: the post goes back to `PENDING` with a short backoff, up to 5
+  attempts, before giving up. A `401`/`403` parks it in `AUTH_NEEDED` (and is
+  re-enqueued automatically when you reconnect LinkedIn). The post becomes
+  `POSTED` only after the share call succeeds.
 - **Not supported:** video, documents/carousels, AI image generation, and image
   resizing/optimisation. JPG, PNG and GIF up to 16 MiB (a Worker memory guard).
 
@@ -489,7 +493,8 @@ That is eight secrets; the numbered steps below set all of them.
    `SCHEMA_STATEMENTS` in `apps/worker/src/db.ts`), but applying migrations
    keeps `wrangler d1 migrations list` honest (the login throttle table is
    `0002_login_attempts`, the image columns are `0003_media`, the first-comment
-   columns are `0004_first_comment`, and `0005_drop_oauth_states` removes the
+   columns are `0004_first_comment`, the publish retry columns are
+   `0005_publish_retry`, and `0005_drop_oauth_states` removes the
    now-unused `oauth_states` table). Note that migrations are not idempotent by
    design (`0003_media` runs plain `ALTER TABLE … ADD COLUMN`), so apply each one
    once; the runtime fallback tolerates an already-added column. Migrations are
@@ -685,8 +690,8 @@ existing database — that is how you lose the posts.
 - **Pages:** dashboard → Workers & Pages → `linkedin-poster-web` →
   **Deployments** → pick the previous deployment → **Rollback**.
 - **D1:** schema changes are forward-only. `0002_login_attempts` is additive
-  (`CREATE TABLE IF NOT EXISTS`) and `0004_first_comment` only adds nullable
-  `posts` columns (`ALTER TABLE … ADD COLUMN`), so an older worker still runs
+  (`CREATE TABLE IF NOT EXISTS`) and `0004_first_comment` / `0005_publish_retry`
+  only add `posts` columns (`ALTER TABLE … ADD COLUMN`), so an older worker still runs
   against the newer schema. `0005_drop_oauth_states` is the one destructive
   migration — it drops the `oauth_states` table, which is safe because the OAuth
   state is now stateless (nothing reads or writes it); any future destructive

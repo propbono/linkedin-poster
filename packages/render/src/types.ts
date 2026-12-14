@@ -1,5 +1,11 @@
-/** LinkedIn post lifecycle status. */
-export type PostStatus = 'PENDING' | 'POSTED' | 'FAILED' | 'AUTH_NEEDED';
+/**
+ * LinkedIn post lifecycle status.
+ *
+ * `POSTING` is the short-lived claim a scheduler run takes before calling
+ * LinkedIn, so two overlapping runs cannot publish the same post. A `POSTING`
+ * row older than the stale-claim window is treated as abandoned and reclaimed.
+ */
+export type PostStatus = 'PENDING' | 'POSTING' | 'POSTED' | 'FAILED' | 'AUTH_NEEDED';
 
 /**
  * Outcome of the optional first comment, tracked **separately** from
@@ -27,8 +33,13 @@ export interface Post {
   /** LinkedIn digitalmedia asset URN from the upload registration (null before). */
   linkedin_asset_urn: string | null;
   author_urn: string | null;
+  /** Always a millisecond-precision UTC ISO string (normalized at write time). */
   scheduled_at: string;
   status: PostStatus;
+  /** Transient publish attempts so far; drives the retry backoff and cap. */
+  publish_attempts: number;
+  /** Earliest time the next retry may run (null = no pending backoff). */
+  next_attempt_at: string | null;
   linkedin_post_id: string | null;
   linkedin_post_urn: string | null;
   error_log: string | null;
@@ -165,6 +176,8 @@ export interface AuthStatus {
 
 export interface Stats {
   pending: number;
+  /** In-flight claims (rows currently being published by a scheduler run). */
+  posting: number;
   posted: number;
   failed: number;
   auth_needed: number;

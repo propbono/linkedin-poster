@@ -41,6 +41,37 @@ function createPostsDB(posts: PostRow[], authSetting: unknown) {
           return statement;
         },
         async run() {
+          if (/^UPDATE posts\s+SET status = 'POSTING'/iu.test(sql)) {
+            const [nowISO, id, staleBefore] = bindings as [string, string, string];
+            const row = state.posts.find((p) => p.id === id);
+            const claimable =
+              row !== undefined &&
+              (row.status === 'PENDING' ||
+                (row.status === 'POSTING' &&
+                  String((row as Record<string, unknown>).updated_at ?? '') <= staleBefore));
+            if (row && claimable) {
+              row.status = 'POSTING';
+              (row as Record<string, unknown>).updated_at = nowISO;
+            }
+            return { ...ok, meta: { changes: claimable ? 1 : 0 } };
+          }
+          if (/^UPDATE posts\s+SET status = 'PENDING', publish_attempts = \?/iu.test(sql)) {
+            const [attempts, errorLog, nextAttemptAt, , id] = bindings as [
+              number,
+              string,
+              string,
+              string,
+              string,
+            ];
+            const row = state.posts.find((p) => p.id === id);
+            if (row) {
+              row.status = 'PENDING';
+              row.publish_attempts = attempts;
+              row.error_log = errorLog;
+              row.next_attempt_at = nextAttemptAt;
+            }
+            return { ...ok, meta: { changes: row ? 1 : 0 } };
+          }
           if (/^UPDATE posts SET image_r2_key = \?/iu.test(sql)) {
             const [r2Key, , id] = bindings as [string, string, string];
             const row = state.posts.find((p) => p.id === id);
@@ -86,10 +117,15 @@ function createPostsDB(posts: PostRow[], authSetting: unknown) {
           return ok;
         },
         async all() {
-          if (/FROM posts WHERE status = 'PENDING'/iu.test(sql)) {
-            const cutoff = String(bindings[0]);
+          if (/FROM posts\s+WHERE \(status = 'PENDING' OR \(status = 'POSTING' AND updated_at <= \?\)\)/iu.test(sql)) {
+            const [staleBefore, nowISO] = bindings as [string, string];
             const due = state.posts.filter(
-              (p) => p.status === 'PENDING' && p.scheduled_at <= cutoff,
+              (p) =>
+                (p.status === 'PENDING' ||
+                  (p.status === 'POSTING' &&
+                    String((p as Record<string, unknown>).updated_at ?? '') <= staleBefore)) &&
+                p.scheduled_at <= nowISO &&
+                (p.next_attempt_at == null || p.next_attempt_at <= nowISO),
             );
             return { ...ok, results: due };
           }
@@ -152,6 +188,8 @@ function makePost(overrides: Partial<PostRow> = {}): PostRow {
     author_urn: OWNER,
     scheduled_at: '2026-12-01T09:00:00Z',
     status: 'PENDING',
+    publish_attempts: 0,
+    next_attempt_at: null,
     linkedin_post_id: null,
     linkedin_post_urn: null,
     error_log: null,
@@ -240,7 +278,7 @@ describe('runScheduler image path', () => {
 
     const result = await runScheduler(await makeEnv(db, bucket), NOW);
 
-    expect(result).toEqual({ posted: 1, failed: 0, authNeeded: 0, skipped: 0, commentsPosted: 0, commentsFailed: 0 });
+    expect(result).toEqual({ posted: 1, failed: 0, authNeeded: 0, skipped: 0, retried: 0, commentsPosted: 0, commentsFailed: 0 });
     expect(post.status).toBe('POSTED');
     expect(post.linkedin_asset_urn).toBe(ASSET_URN);
     expect(post.image_r2_key).toBe('posts/post-1/image');
@@ -264,14 +302,14 @@ describe('runScheduler image path', () => {
           },
         });
       }
-      return new Response('upload failed', { status: 500 });
+      return new Response('upload failed', { status: 422 });
     });
 
     const result = await runScheduler(await makeEnv(db, bucket), NOW);
 
-    expect(result).toEqual({ posted: 0, failed: 1, authNeeded: 0, skipped: 0, commentsPosted: 0, commentsFailed: 0 });
+    expect(result).toEqual({ posted: 0, failed: 1, authNeeded: 0, skipped: 0, retried: 0, commentsPosted: 0, commentsFailed: 0 });
     expect(post.status).toBe('FAILED');
-    expect(post.error_log).toContain('LinkedIn image upload failed (500)');
+    expect(post.error_log).toContain('LinkedIn image upload failed (422)');
     // Not published: no share id, no posted_at.
     expect(post.linkedin_post_id).toBeNull();
     expect(post.posted_at).toBeNull();
@@ -291,7 +329,7 @@ describe('runScheduler image path', () => {
 
     const result = await runScheduler(await makeEnv(db, bucket), NOW);
 
-    expect(result).toEqual({ posted: 0, failed: 0, authNeeded: 1, skipped: 0, commentsPosted: 0, commentsFailed: 0 });
+    expect(result).toEqual({ posted: 0, failed: 0, authNeeded: 1, skipped: 0, retried: 0, commentsPosted: 0, commentsFailed: 0 });
     expect(post.status).toBe('AUTH_NEEDED');
     expect(post.linkedin_post_id).toBeNull();
     // The binary was stored before LinkedIn refused the token.
