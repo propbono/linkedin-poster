@@ -149,10 +149,11 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
       result.authNeeded++;
       continue;
     }
-    // Publish the share. Everything here is the pre-existing publish path — the
-    // first comment deliberately lives OUTSIDE this try/catch so its failure can
-    // never reach the FAILED/AUTH_NEEDED branches below.
+    // Publish the share. The share call is the point of no return: once it
+    // succeeds the post is live on LinkedIn, so the post-share bookkeeping below
+    // lives outside this try/catch and can never send the post back to PENDING.
     let postUrn: string;
+    let linkedinPostId: string;
     try {
       if (post.image_url) {
         const res = await publishImagePost(env, {
@@ -168,7 +169,7 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
           onAssetRegistered: (assetUrn, r2Key) => repo.setPostAsset(post.id, assetUrn, r2Key),
         });
         postUrn = res.urn;
-        await repo.markPosted(post.id, res.id, res.urn, now.toISOString());
+        linkedinPostId = res.id;
       } else {
         const { urn } = await createUgcPost(
           auth.accessToken,
@@ -177,9 +178,8 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
           post.link_url,
         );
         postUrn = urn;
-        await repo.markPosted(post.id, urn, urn, now.toISOString());
+        linkedinPostId = urn;
       }
-      result.posted++;
     } catch (err) {
       const failure = classifyPublishError(err);
       const message = (err as Error).message;
@@ -200,6 +200,20 @@ export async function runScheduler(env: Env, now: Date = new Date()): Promise<Sc
         await repo.setStatus(post.id, 'FAILED', message);
         result.failed++;
       }
+      continue;
+    }
+
+    // The share is live: record it locally. This D1 write is bookkeeping only and
+    // must never trigger a republish, so a failure here marks the post FAILED
+    // (terminal) instead of returning it to PENDING.
+    try {
+      await repo.markPosted(post.id, linkedinPostId, postUrn, now.toISOString());
+      result.posted++;
+    } catch (err) {
+      result.failed++;
+      await repo
+        .setStatus(post.id, 'FAILED', `Shared but failed to record the post: ${(err as Error).message}`)
+        .catch(() => undefined);
       continue;
     }
 
