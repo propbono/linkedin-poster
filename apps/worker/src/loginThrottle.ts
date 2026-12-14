@@ -10,7 +10,7 @@
  *      attacker spread over many isolates.
  *
  * A throttled attempt is rejected with `429` + `Retry-After` *before* any
- * password comparison runs (see `POST /api/auth/login` in `index.ts`).
+ * password comparison runs (see `POST /api/auth/login` in `routes/auth.ts`).
  *
  * Storage design: **one row per IP with a fixed 15-minute window**
  * (`login_attempts(ip PRIMARY KEY, window_start, failures)`). Chosen over a
