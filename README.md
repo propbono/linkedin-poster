@@ -490,7 +490,7 @@ That is eight secrets; the numbered steps below set all of them.
    simulates the bucket on disk, so no account or bucket is needed for dev.
 
    The worker also creates its tables on first request (`Repo.init()` /
-   `SCHEMA_STATEMENTS` in `apps/worker/src/db.ts`), but applying migrations
+   `SCHEMA_STATEMENTS` in `apps/worker/src/db/schema.ts`), but applying migrations
    keeps `wrangler d1 migrations list` honest (the login throttle table is
    `0002_login_attempts`, the image columns are `0003_media`, the first-comment
    columns are `0004_first_comment`, the publish retry columns are
