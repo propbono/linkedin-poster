@@ -52,8 +52,6 @@ pnpm build        # turbo run build (render → worker typecheck + web vite buil
 - The repo is **AGPL-3.0-or-later** (`LICENSE`, plus a `license` field in the root and every workspace `package.json`). New workspace packages need the same field; there is no per-package license variation.
 - `README.md`, `AGENTS.md`/`CLAUDE.md` and `CONTRIBUTING.md` are public-facing: keep them free of internal workflow/tooling names. Checks a contributor runs are `pnpm typecheck`, `pnpm test`, `pnpm build` (see `CONTRIBUTING.md`).
 - README structure: quickstart (bring-your-own `LINKEDIN_CLIENT_ID`/`LINKEDIN_CLIENT_SECRET`, no hosted service) → prior art → what this is/isn't → then the long production runbook. Keep the quickstart above the runbook and do not document unreleased features as shipped.
-- **The public git history is intentionally left as-is**: it contains the author's personal email address and some internal references in commit metadata, but no credentials, no `.env`/`.dev.vars` files and no binary blobs, so keeping it is an accepted decision rather than an oversight.
-  Do not propose or perform a history rewrite unless the maintainer explicitly asks for one.
 
 ## Maintaining this file
 
