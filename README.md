@@ -195,7 +195,7 @@ posted:
 - `![alt](url)` → an **image attachment** (see [Image posts](#image-posts)); the
   reference contributes no text and the alt text is not used
 - `#tag` / `@Name` → verbatim (hashtags / mentions)
-- 3,000-character limit enforced at upload
+- length capped at 2,950 characters (UTF-16 code units; a safety margin under LinkedIn's documented 3,000)
 
 The UI preview uses the same `packages/render` code as the worker, so the
 preview is byte-for-byte what LinkedIn receives — and it shows the image that

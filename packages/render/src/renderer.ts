@@ -38,6 +38,115 @@ function cleanUrl(url: string): string {
 }
 
 /**
+ * Parse a Markdown inline-link destination starting at the `(` at `openParen`.
+ *
+ * Parentheses are balanced inside the destination (so
+ * `https://example.com/a_(1).png` is kept whole), an optional quoted title is
+ * skipped, and the returned `end` points just past the closing `)`. Returns
+ * `null` when the construct is unterminated or has an empty destination.
+ */
+function parseInlineDestination(
+  src: string,
+  openParen: number,
+): { url: string; end: number } | null {
+  if (src[openParen] !== '(') return null;
+  let i = openParen + 1;
+  while (i < src.length && /\s/.test(src[i]!)) i++;
+  const start = i;
+  let depth = 0;
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === '\\' && i + 1 < src.length) {
+      i += 2;
+      continue;
+    }
+    if (/\s/.test(ch)) break;
+    if (ch === '(') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      if (depth === 0) break;
+      depth--;
+      i++;
+      continue;
+    }
+    i++;
+  }
+  const url = src.slice(start, i);
+  if (url === '') return null;
+  // Optional whitespace and an optional quoted title before the closing `)`.
+  while (i < src.length && /\s/.test(src[i]!)) i++;
+  const quote = src[i];
+  if (quote === '"' || quote === "'") {
+    i++;
+    while (i < src.length && src[i] !== quote) {
+      if (src[i] === '\\' && i + 1 < src.length) i += 2;
+      else i++;
+    }
+    if (i >= src.length) return null;
+    i++;
+    while (i < src.length && /\s/.test(src[i]!)) i++;
+  }
+  if (src[i] !== ')') return null;
+  return { url, end: i + 1 };
+}
+
+/**
+ * Replace inline images `![alt](url)` and links `[text](url)` in one pass,
+ * using the URL-aware destination parser above. Images become attachments (no
+ * text), links become their URL as plain text; both are stashed so later
+ * emphasis/bare-URL passes cannot touch them.
+ */
+function replaceLinkSyntax(
+  src: string,
+  urls: string[],
+  images: ImageAttachment[],
+  stash: (value: string) => string,
+): string {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === '\\' && i + 1 < src.length) {
+      out += src.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    const isImage = ch === '!' && src[i + 1] === '[';
+    if (ch !== '[' && !isImage) {
+      out += ch;
+      i++;
+      continue;
+    }
+    const openBracket = isImage ? i + 1 : i;
+    const closeBracket = src.indexOf(']', openBracket + 1);
+    if (closeBracket === -1) {
+      out += ch;
+      i++;
+      continue;
+    }
+    const dest = parseInlineDestination(src, closeBracket + 1);
+    if (!dest) {
+      out += ch;
+      i++;
+      continue;
+    }
+    if (isImage) {
+      images.push({ url: cleanUrl(dest.url) });
+      out += stash('');
+    } else {
+      const clean = cleanUrl(dest.url);
+      urls.push(clean);
+      out += stash(clean);
+    }
+    i = dest.end;
+  }
+  return out;
+}
+
+/**
  * Transform inline Markdown in a single text fragment, collecting every URL and
  * image reference encountered. Returns the rendered plain text.
  */
@@ -53,25 +162,11 @@ function processInline(text: string, urls: string[], images: ImageAttachment[]):
   // 1. Inline code spans first — contents are literal.
   s = s.replace(/`([^`]+)`/g, (_m, code: string) => stash(code));
 
-  // 2. Images `![alt](url)` → an attachment; the reference emits no text.
-  //    (No alt text: the LinkedIn image upload path does not carry it.)
-  s = s.replace(
-    /!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+["'][^"']*["'])?\s*\)/g,
-    (_m, _alt: string, url: string) => {
-      images.push({ url: cleanUrl(url) });
-      return stash('');
-    },
-  );
-
-  // 3. Links `[text](url)` → the URL as plain text.
-  s = s.replace(
-    /\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g,
-    (_m, _text: string, url: string) => {
-      const clean = cleanUrl(url);
-      urls.push(clean);
-      return stash(clean);
-    },
-  );
+  // 2–3. Images `![alt](url)` → an attachment (no text, no alt text — the
+  //    LinkedIn image path does not carry it); links `[text](url)` → the URL
+  //    as plain text. Destinations are parsed with balanced parentheses so a
+  //    URL like `…/a_(1).png` is not truncated at the first `)`.
+  s = replaceLinkSyntax(s, urls, images, stash);
 
   // 4. Autolinks `<https://…>` → the URL.
   s = s.replace(/<((?:https?|ftp):\/\/[^>\s]+)>/g, (_m, url: string) => {
@@ -118,24 +213,29 @@ export function renderMarkdown(md: string): RenderResult {
 
   let inFence = false;
   let fenceTick = '';
+  let fenceLen = 0;
 
   for (const raw of lines) {
     const line = raw;
     const trimmed = line.trim();
 
     if (inFence) {
-      if (/^(`{3,}|~{3,})$/.test(trimmed) && trimmed[0] === fenceTick) {
+      const close = /^(`{3,}|~{3,})$/.exec(trimmed);
+      if (close && trimmed[0] === fenceTick && close[1]!.length >= fenceLen) {
         inFence = false;
         fenceTick = '';
+        fenceLen = 0;
       } else {
         out.push(line);
       }
       continue;
     }
 
-    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+    const open = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (open) {
       inFence = true;
       fenceTick = trimmed[0]!;
+      fenceLen = open[1]!.length;
       continue;
     }
 
@@ -198,7 +298,10 @@ export function renderMarkdown(md: string): RenderResult {
   }
   const text = collapsed.join('\n').replace(/^\n+/, '').replace(/\n+$/, '');
 
-  const char_count = [...text].length;
+  // UTF-16 code units (`String#length`): an upper bound on both code points
+  // and grapheme clusters, so it never undercounts against whatever rule
+  // LinkedIn actually uses. `LINKEDIN_MAX_CHARS` leaves a safety margin.
+  const char_count = text.length;
   // `shareContent` holds either a link card or media, never both: an image wins.
   const single_url = urls.length === 1 ? urls[0]! : null;
   const has_media = images.length > 0;
