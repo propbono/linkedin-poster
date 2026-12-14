@@ -4,6 +4,7 @@ import type { Env } from '../src/env';
 import { app } from '../src/index';
 import { createSessionToken } from '../src/auth';
 import { encryptToken } from '../src/crypto';
+import { createOAuthState } from '../src/oauth';
 import {
   CLAIM_STALE_MS,
   MAX_PUBLISH_ATTEMPTS,
@@ -25,7 +26,7 @@ import { createPostDB, makeEnv, type FakePostRow } from './helpers';
 const executionCtx = {} as ExecutionContext;
 const PERSON_URN = 'urn:li:person:abc123';
 const SHARE_URN = 'urn:li:share:7000000000000000000';
-const ENCRYPTION_KEY = 'test-encryption-key-0123456789';
+const ENCRYPTION_KEY = 'test-encryption-key-0123456789abcdef';
 const NOW = new Date('2026-12-01T10:00:00Z');
 
 interface RecordedCall {
@@ -495,8 +496,8 @@ describe('AUTH_NEEDED re-enqueue on reconnect', () => {
         }),
       },
     );
-    db.oauthStates.set('state-1', '2099-01-01T00:00:00.000Z');
     const env = makeEnv({ DB: db });
+    const state = await createOAuthState(env.AUTH_SECRET as string);
 
     stubFetch({
       onToken: () =>
@@ -511,7 +512,7 @@ describe('AUTH_NEEDED re-enqueue on reconnect', () => {
     });
 
     const res = await app.fetch(
-      new Request('https://worker.test/api/auth/callback?code=code-1&state=state-1'),
+      new Request(`https://worker.test/api/auth/callback?code=code-1&state=${encodeURIComponent(state)}`),
       env,
       executionCtx,
     );
@@ -532,7 +533,7 @@ describe('AUTH_NEEDED re-enqueue on reconnect', () => {
     const { env, db } = await schedulerEnv([
       postRow({ status: 'AUTH_NEEDED', error_log: 'LinkedIn token expired or revoked' }),
     ]);
-    db.oauthStates.set('state-1', '2099-01-01T00:00:00.000Z');
+    const state = await createOAuthState(env.AUTH_SECRET as string);
     stubFetch({
       onToken: () =>
         new Response(
@@ -546,7 +547,7 @@ describe('AUTH_NEEDED re-enqueue on reconnect', () => {
     });
 
     const reconnect = await app.fetch(
-      new Request('https://worker.test/api/auth/callback?code=code-1&state=state-1'),
+      new Request(`https://worker.test/api/auth/callback?code=code-1&state=${encodeURIComponent(state)}`),
       env,
       executionCtx,
     );
