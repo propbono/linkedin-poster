@@ -29,7 +29,20 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - **First comment is isolated from publishing.** `scheduler.ts` creates the share, calls `markPosted`, and only *then* (outside the publish `try`) calls `createComment` in its own `try/catch`. Comment outcome lives only in the `first_comment_*` columns (`markCommentPosted`/`markCommentFailed` in `db.ts`, which never touch `status`/`error_log`), so a failing comment can never mark a POSTED post failed or cause a republish. Do not move the comment call inside the publish `try`, and do not "retry" comments — a retry loop risks double-comments and tempts a republish.
 - **LinkedIn comments endpoint**: this app uses the legacy `/v2/socialActions/{urn}/comments` family (same as `/v2/ugcPosts`), body `{ actor, object, message: { text } }`, URN percent-encoded in the path, id read from the `x-restli-id` header. Current docs document the versioned `/rest/socialActions/...` with a `Linkedin-Version` header and `w_member_social_feed`; our OAuth asks for `w_member_social`, so a `403` on comments is a recorded comment error, not a post failure (see `linkedin.ts` header comment).
 - Cron every 15 min, capped at `DEFAULT_DAILY_CAP` (5) posts/UTC-day.
-- **`VITE_API_URL` is baked into the web bundle at build time** and is not declared in `turbo.json`, so turbo's cache key ignores it — a cached build can ship the old worker URL. Build production with `--force` (see the README deploy runbook).
+- **`VITE_API_URL` is baked into the web bundle at build time**, so `apps/web/turbo.json` pins it into the `build` task hash (`env: ["VITE_API_URL"]`; Turbo 2.11's task-level env input). A different URL is a cache miss, not a stale hit. The README runbook still passes `--force` as a harmless belt.
+
+## Code organization & library conventions
+
+Adopt these conventions when adding files or extracting code (no Nx, no lint/boundary tooling — keep pnpm + Turbo):
+
+- **Library types** — name code by its role and respect the dependency direction:
+  - `feature`: a business use case / page container (UI logic, form validation). May depend on anything.
+  - `ui`: presentational components only, data via props. May depend on `ui` and `util`.
+  - `data-access`: backend/API interaction and state management. May depend on `data-access` and `util`.
+  - `util`: low-level pure helpers, no framework state. May depend on `util` only.
+- **Share deliberately**: do not create a new workspace package until a second consumer appears. Prefer folders inside the existing app/package until then; group by scope (business domain), not by technical type.
+- **Current layout**: `apps/worker` — Hono API on Workers, D1 repo, LinkedIn/OAuth client, scheduler, auth gate; `apps/web` — React/Vite SPA (routes, API client, UI); `packages/render` — the shared Markdown→LinkedIn renderer + types (the one shared buildable package, consumed by worker and web); `apps/cli` — zero-dep Node CLI entry point.
+- **No boundary checker (yet)**: the workspace graph is 4 packages with 2 edges (`worker`/`web` → `render`), and pnpm `workspace:*` already makes undeclared cross-package imports fail to resolve. If machine-enforced boundaries inside packages ever become worthwhile, use dependency-cruiser in CI (no experimental flag) or Turbo's `turbo boundaries` (zero new deps, still experimental); do not introduce ESLint/Nx just for this.
 
 ## Running
 

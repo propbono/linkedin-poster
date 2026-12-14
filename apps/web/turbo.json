@@ -1,0 +1,11 @@
+{
+  // VITE_API_URL is inlined into the SPA bundle at build time, so it must be
+  // part of this task's cache key. In Turbo 2.11 task-level `env` is the
+  // supported way to pin an environment variable into the task hash.
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "env": ["VITE_API_URL"]
+    }
+  }
+}
