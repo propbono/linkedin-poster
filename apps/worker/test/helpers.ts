@@ -71,7 +71,7 @@ export function createMemoryDB(): D1Database & { loginAttempts: Map<string, Logi
             }
             return ok;
           }
-          // CREATE TABLE / CREATE INDEX / posts / settings / oauth_states.
+          // CREATE TABLE / CREATE INDEX / posts / settings.
           return ok;
         },
         async all() {
