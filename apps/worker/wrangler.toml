@@ -34,7 +34,8 @@ crons = ["*/15 * * * *"]
 # can ever enable the bypass. A deploy that never sets a local APP_URL can
 # never bypass, no matter how ENVIRONMENT is set; still
 # set ENVIRONMENT="production" before deploying so a missing secret fails closed
-# with 503.
+# with 503. The debug scheduler route is not enabled by ENVIRONMENT=dev either:
+# it needs the explicit ENABLE_DEBUG_SCHEDULER="true" opt-in (never commit it).
 LINKEDIN_REDIRECT_URI = "http://localhost:8787/api/auth/callback"
 DEFAULT_DAILY_CAP = "5"
 ENVIRONMENT = "dev"

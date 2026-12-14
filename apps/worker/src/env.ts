@@ -13,7 +13,10 @@ export interface Env {
   LINKEDIN_CLIENT_SECRET: string;
   /** Absolute redirect URI registered with LinkedIn (must match exactly). */
   LINKEDIN_REDIRECT_URI: string;
-  /** Key used to encrypt the LinkedIn access token at rest in D1 (secret). */
+  /**
+   * Key used to encrypt the LinkedIn access token at rest in D1 (secret).
+   * Must be at least 32 characters; connecting fails closed otherwise.
+   */
   TOKEN_ENCRYPTION_KEY: string;
   /** DeepSeek API key for the cloud AI provider (secret). */
   DEEPSEEK_API_KEY: string;
@@ -42,4 +45,9 @@ export interface Env {
   DEFAULT_DAILY_CAP: string;
   /** 'dev' | 'production'. */
   ENVIRONMENT?: string;
+  /**
+   * Explicit opt-in for `POST /api/debug/run-scheduler` (must be exactly
+   * `"true"`). `ENVIRONMENT=dev` alone is never enough to expose it.
+   */
+  ENABLE_DEBUG_SCHEDULER?: string;
 }

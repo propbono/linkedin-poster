@@ -139,7 +139,9 @@ exercise real login locally, set both `APP_PASSWORD` and `AUTH_SECRET` (see
 
 The worker also exposes a dev-only manual scheduler trigger at
 `POST http://localhost:8787/api/debug/run-scheduler` (instead of waiting for
-the 15-min cron). It sits behind the session gate like everything else.
+the 15-min cron). It sits behind the session gate like everything else and is
+**disabled by default** — set `ENABLE_DEBUG_SCHEDULER=true` in
+`apps/worker/.dev.vars` to opt in (`ENVIRONMENT=dev` alone is not enough).
 
 ### Quick API smoke test
 
@@ -297,7 +299,9 @@ source of truth for both.
 **Token storage note:** Cloudflare Worker secrets cannot be written at runtime,
 so the 60-day LinkedIn access token (which changes on every re-auth) is stored
 **encrypted (AES-GCM) in D1**, with the key held in the `TOKEN_ENCRYPTION_KEY`
-Worker secret. See `apps/worker/src/crypto.ts`.
+Worker secret. The key must be at least 32 characters: connecting fails closed
+(redirects to the error page) when it is missing or shorter, rather than
+encrypting under a key derived from a weak secret. See `apps/worker/src/crypto.ts`.
 
 ## Authentication & access control
 
@@ -312,8 +316,8 @@ closed**. Gate implementation: `apps/worker/src/gate.ts` + `apps/worker/src/auth
 
 **Public (no credential):** `GET /health`, `GET /`, `POST /api/auth/login`
 (password → token), `GET /api/auth/login` (LinkedIn OAuth start),
-`GET /api/auth/callback` (OAuth callback; its `state` check is unchanged), and
-CORS preflight. **Everything else** under `/api/*` needs a credential — a
+`GET /api/auth/callback` (OAuth callback; `state` is an HMAC-signed timestamp),
+and CORS preflight. **Everything else** under `/api/*` needs a credential — a
 session token, or `AGENT_TOKEN` on `/api/agent/*`.
 
 - **Session tokens** are stateless: `base64url(payload).base64url(HMAC-SHA256)`
@@ -327,6 +331,16 @@ session token, or `AGENT_TOKEN` on `/api/agent/*`.
   URN). The SPA treats its 401 as "not signed in" and shows the login screen.
   `GET /api/auth/login` stays public because the SPA reaches it by plain
   navigation, which cannot carry an `Authorization` header.
+- **OAuth state is stateless** (`apps/worker/src/oauth.ts`):
+  `base64url(payload).base64url(HMAC-SHA256)` over `{ nonce, iat, exp }`, 600 s
+  TTL, signed with `AUTH_SECRET` (`LINKEDIN_CLIENT_SECRET` in local dev when
+  `AUTH_SECRET` is unset). No D1 row is written, so the public
+  `GET /api/auth/login` cannot be used to amplify anonymous writes.
+- **Connect fails closed.** The callback refuses to replace an existing
+  connection when the newly authorized LinkedIn member differs from the stored
+  `person_urn` (disconnect from the UI first to change accounts), and it refuses
+  to connect at all when `TOKEN_ENCRYPTION_KEY` is missing or under 32
+  characters. `refresh_token` (if LinkedIn ever returns one) is not stored.
 - **Brute-force protection (two layers, keyed by `cf-connecting-ip`):** 5
   failures / 15 min → `429` with `Retry-After`, returned *before* any password
   comparison. Layer 1 is a per-isolate in-memory counter (cheap, lost on isolate
@@ -358,24 +372,31 @@ session token, or `AGENT_TOKEN` on `/api/agent/*`.
   `Authorization: Bearer`, and clears it on any 401 or on **Sign out**.
   `APP_PASSWORD` and `AUTH_SECRET` are never shipped to the browser.
 
-### Rate-limiting rule on the login endpoint (operator step)
+### Rate-limiting rules on the login endpoints (operator step)
 
 The Worker's own throttle is durable (D1) but still runs inside Cloudflare; the
-edge rule below is the layer that does **not** depend on the Worker's state at
-all (it keeps working when the Worker is cold, erroring or being flooded).
+edge rules below are the layer that does **not** depend on the Worker's state at
+all (they keep working when the Worker is cold, erroring or being flooded).
 
 1. Cloudflare dashboard → your account → **Security** → **WAF** →
    **Rate limiting rules** → **Create rule**.
-2. **If incoming requests match** (wirefilter expression):
+2. **Rule 1 — password login.** **If incoming requests match** (wirefilter
+   expression):
    `http.request.method eq "POST" and http.request.uri.path eq "/api/auth/login"`
-3. **Rate**: 10 requests per 1 minute, counting by **IP**
+   **Rate**: 10 requests per 1 minute, counting by **IP**
    (`cf.colo.id` not needed; leave *Counting characteristics* as IP), action
    **Block** with a custom response status `429`.
-4. Same rule is available in code with `wrangler`/Terraform
+3. **Rule 2 — OAuth start (`GET`).** Create a second rule matching:
+   `http.request.method eq "GET" and http.request.uri.path eq "/api/auth/login"`
+   **Rate**: 30 requests per 1 minute per IP, action **Block** with status `429`.
+   The start route is public and now stateless (no D1 write), so this edge rule
+   is what keeps a bot from flooding LinkedIn's authorize redirect endpoint.
+4. Same rules are available in code with `wrangler`/Terraform
    (`ratelimit` / `http_ratelimit` rules) if you prefer infrastructure as code.
 
-That is the durable second layer: it is enforced at the edge, before the request
-reaches the Worker, so it cannot be bypassed by isolate churn or a D1 outage.
+These are the durable outer layer: they are enforced at the edge, before a
+request reaches the Worker, so they cannot be bypassed by isolate churn or a D1
+outage.
 
 ## LinkedIn setup (once, before real posting)
 
@@ -411,6 +432,7 @@ Worker config lives in `apps/worker/wrangler.toml`, Pages config in
 | Location | Values |
 |---|---|
 | `apps/worker/wrangler.toml` `[vars]` — committed, non-secret | `LINKEDIN_REDIRECT_URI`, `DEFAULT_DAILY_CAP`, `ENVIRONMENT`, optional `SESSION_TTL_SECONDS` |
+| optional opt-in var (not committed; `.dev.vars` locally, dashboard/var in prod) | `ENABLE_DEBUG_SCHEDULER="true"` for `POST /api/debug/run-scheduler` — leave unset in production |
 | Worker secrets — `pnpm exec wrangler secret put` in production, `apps/worker/.dev.vars` locally | the eight names below |
 | `.dev.vars` only (local dev) | `APP_URL` (local origin) |
 
@@ -431,7 +453,7 @@ secrets only for the names below.
 | `AGENT_TOKEN` | bearer token accepted on `/api/agent/*` only | CLI / external agents |
 | `LINKEDIN_CLIENT_ID` | LinkedIn OAuth app id | OAuth authorize + code exchange |
 | `LINKEDIN_CLIENT_SECRET` | LinkedIn OAuth app secret | code exchange |
-| `TOKEN_ENCRYPTION_KEY` | AES-GCM key encrypting the 60-day LinkedIn access token at rest in D1 | `apps/worker/src/crypto.ts` |
+| `TOKEN_ENCRYPTION_KEY` | AES-GCM key encrypting the 60-day LinkedIn access token at rest in D1 (must be ≥ 32 characters; connect is refused otherwise) | `apps/worker/src/crypto.ts` |
 | `DEEPSEEK_API_KEY` | cloud AI provider key | `/api/ai` drafting |
 | `APP_URL` | Pages origin — CORS allowlist entry + post-OAuth redirect target | worker |
 
@@ -453,7 +475,7 @@ That is eight secrets; the numbered steps below set all of them.
    ```bash
    cd apps/worker
    pnpm exec wrangler d1 create linkedin-poster-db
-   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001, 0002, 0003, 0004)
+   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001, 0002, 0003, 0004, 0005)
    pnpm exec wrangler r2 bucket create linkedin-poster-media             # image posts
    ```
 
@@ -467,7 +489,8 @@ That is eight secrets; the numbered steps below set all of them.
    `SCHEMA_STATEMENTS` in `apps/worker/src/db.ts`), but applying migrations
    keeps `wrangler d1 migrations list` honest (the login throttle table is
    `0002_login_attempts`, the image columns are `0003_media`, the first-comment
-   columns are `0004_first_comment`). Note that migrations are not idempotent by
+   columns are `0004_first_comment`, and `0005_drop_oauth_states` removes the
+   now-unused `oauth_states` table). Note that migrations are not idempotent by
    design (`0003_media` runs plain `ALTER TABLE … ADD COLUMN`), so apply each one
    once; the runtime fallback tolerates an already-added column. Migrations are
    never applied by a build or by `wrangler deploy` — only by this command (or
@@ -517,7 +540,10 @@ That is eight secrets; the numbered steps below set all of them.
    `ENVIRONMENT = "production"` closes the local dev bypass — anything other
    than `dev` (including unset) is treated as production. The bypass also
    requires a local `APP_URL` and a local request hostname, so it cannot fire
-   on a public hostname even if this step is forgotten.
+   on a public hostname even if this step is forgotten. The manual scheduler
+   trigger (`POST /api/debug/run-scheduler`) is disabled unless
+   `ENABLE_DEBUG_SCHEDULER="true"` is explicitly set, so it is never exposed by
+   a forgotten `ENVIRONMENT`.
 
 5. **Set the seven remaining secrets** (each command reads the value from
    stdin):
@@ -527,7 +553,7 @@ That is eight secrets; the numbered steps below set all of them.
    openssl rand -base64 48 | pnpm exec wrangler secret put APP_PASSWORD
    openssl rand -base64 48 | pnpm exec wrangler secret put AUTH_SECRET
    openssl rand -base64 48 | pnpm exec wrangler secret put AGENT_TOKEN
-   openssl rand -base64 32 | pnpm exec wrangler secret put TOKEN_ENCRYPTION_KEY
+   openssl rand -base64 32 | pnpm exec wrangler secret put TOKEN_ENCRYPTION_KEY   # must be >= 32 chars
    pnpm exec wrangler secret put LINKEDIN_CLIENT_ID     # LinkedIn Developer Portal → Auth
    pnpm exec wrangler secret put LINKEDIN_CLIENT_SECRET
    pnpm exec wrangler secret put DEEPSEEK_API_KEY       # https://platform.deepseek.com
@@ -572,7 +598,7 @@ curl -i $W/api/posts
 # 3. Secrets arrived: expect all eight names (no values are printed)
 cd apps/worker && pnpm exec wrangler secret list
 
-# 4. Schema is applied: all four migrations show as applied
+# 4. Schema is applied: all five migrations show as applied
 pnpm exec wrangler d1 migrations list linkedin-poster-db --remote
 
 # 5. Image storage is bound: expect the MEDIA bucket name
@@ -614,13 +640,16 @@ pnpm exec wrangler d1 execute linkedin-poster-db --remote --command \
 In the browser: hard-refresh a deep link such as `/docs` (SPA fallback), then
 schedule one post for the next quarter-hour from the UI and confirm it flips to
 `POSTED` on the next `*/15` tick. (`POST /api/debug/run-scheduler` is the fast
-path in local dev only.)
+path in local dev only, and only when `ENABLE_DEBUG_SCHEDULER=true` is set.)
 
 ### Hardening checklist before you share the URL
 
-- Add the Cloudflare **WAF rate-limiting rule** on `POST /api/auth/login` —
-  see [Rate-limiting rule on the login endpoint](#rate-limiting-rule-on-the-login-endpoint-operator-step).
-  It is the layer that does not depend on the Worker's state at all.
+- Add the Cloudflare **WAF rate-limiting rules** on `POST /api/auth/login` and
+  `GET /api/auth/login` — see
+  [Rate-limiting rules on the login endpoints](#rate-limiting-rules-on-the-login-endpoints-operator-step).
+  They are the layer that does not depend on the Worker's state at all.
+- Leave `ENABLE_DEBUG_SCHEDULER` unset in production (`POST /api/debug/run-scheduler`
+  answers 404 without it).
 - Confirm `ENVIRONMENT = "production"` and `APP_URL` are set (steps 4–5), and
   that `pnpm dev` still works locally with your `.dev.vars`.
 - Keep `APP_PASSWORD`, `AUTH_SECRET`, `AGENT_TOKEN` and `TOKEN_ENCRYPTION_KEY`
@@ -658,8 +687,10 @@ existing database — that is how you lose the posts.
 - **D1:** schema changes are forward-only. `0002_login_attempts` is additive
   (`CREATE TABLE IF NOT EXISTS`) and `0004_first_comment` only adds nullable
   `posts` columns (`ALTER TABLE … ADD COLUMN`), so an older worker still runs
-  against the newer schema; a future destructive change needs its own migration
-  and a data backup (`wrangler d1 export`).
+  against the newer schema. `0005_drop_oauth_states` is the one destructive
+  migration — it drops the `oauth_states` table, which is safe because the OAuth
+  state is now stateless (nothing reads or writes it); any future destructive
+  change needs its own migration and a data backup (`wrangler d1 export`).
 
 ### Optional: custom domains
 
@@ -690,7 +721,8 @@ accepts an existing session token instead of the password.
 - **Never change `TOKEN_ENCRYPTION_KEY` after the first LinkedIn connect.** The
   access token is stored encrypted in D1 under that key; a new key makes the
   stored token undecryptable and you have to reconnect LinkedIn. There is no
-  re-key path.
+  re-key path. The key must be at least 32 characters — connecting fails closed
+  otherwise.
 - **Rotating `AUTH_SECRET` logs everyone out.** Every issued session token is
   signed with it, so all browsers and CLIs must log in again.
 - **Set both `APP_PASSWORD` and `AUTH_SECRET`, or neither.** The gate is off

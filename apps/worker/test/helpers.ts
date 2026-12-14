@@ -71,7 +71,7 @@ export function createMemoryDB(): D1Database & { loginAttempts: Map<string, Logi
             }
             return ok;
           }
-          // CREATE TABLE / CREATE INDEX / posts / settings / oauth_states.
+          // CREATE TABLE / CREATE INDEX / posts / settings.
           return ok;
         },
         async all() {
@@ -257,7 +257,7 @@ export function makeEnv(overrides: TestEnvOverrides = {}): Env {
     LINKEDIN_CLIENT_ID: 'test-client-id',
     LINKEDIN_CLIENT_SECRET: 'test-client-secret',
     LINKEDIN_REDIRECT_URI: 'https://worker.test/api/auth/callback',
-    TOKEN_ENCRYPTION_KEY: 'test-encryption-key-0123456789',
+    TOKEN_ENCRYPTION_KEY: 'test-encryption-key-0123456789abcdef',
     DEEPSEEK_API_KEY: '',
     APP_URL: 'https://linkedin-poster.pages.dev',
     DEFAULT_DAILY_CAP: '5',

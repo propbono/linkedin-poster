@@ -22,7 +22,8 @@ export const SCHEMA_STATEMENTS = [
   'CREATE INDEX IF NOT EXISTS idx_posts_status_scheduled ON posts (status, scheduled_at)',
   'CREATE INDEX IF NOT EXISTS idx_posts_posted_at ON posts (posted_at)',
   'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS oauth_states (state TEXT PRIMARY KEY, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)',
+  // No `oauth_states` table: the OAuth state is stateless (HMAC-signed, see
+  // `oauth.ts`), so the public OAuth start route performs no D1 writes.
   ...LOGIN_ATTEMPT_SCHEMA_STATEMENTS,
 ];
 
@@ -436,25 +437,5 @@ export class Repo {
   async getSettings(): Promise<UserSettings> {
     const stored = await this.getSetting<UserSettings>('prefs');
     return stored ? { ...DEFAULT_SETTINGS, ...stored } : { ...DEFAULT_SETTINGS };
-  }
-
-  // ----- oauth states -----
-
-  async createOAuthState(state: string, ttlSeconds: number): Promise<void> {
-    const now = Date.now();
-    await this.db
-      .prepare(`INSERT INTO oauth_states (state, created_at, expires_at) VALUES (?, ?, ?)`)
-      .bind(state, new Date(now).toISOString(), new Date(now + ttlSeconds * 1000).toISOString())
-      .run();
-  }
-
-  async consumeOAuthState(state: string): Promise<boolean> {
-    const row = await this.db
-      .prepare(`SELECT expires_at FROM oauth_states WHERE state = ?`)
-      .bind(state)
-      .first<{ expires_at: string }>();
-    if (!row) return false;
-    await this.db.prepare(`DELETE FROM oauth_states WHERE state = ?`).bind(state).run();
-    return new Date(row.expires_at).getTime() > Date.now();
   }
 }

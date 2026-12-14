@@ -41,7 +41,7 @@ describe('stripMarkdownFence', () => {
 
 describe('token crypto', () => {
   it('round-trips encrypt/decrypt', async () => {
-    const secret = 'test-secret-key-0123456789';
+    const secret = 'test-secret-key-0123456789abcdef';
     const token = 'AQVmy-access-token';
     const cipher = await encryptToken(secret, token);
     expect(cipher).not.toContain(token);
@@ -50,7 +50,7 @@ describe('token crypto', () => {
   });
 
   it('fails to decrypt with a wrong key', async () => {
-    const cipher = await encryptToken('right-key', 'secret');
-    await expect(decryptToken('wrong-key', cipher)).rejects.toThrow();
+    const cipher = await encryptToken('right-key-0123456789abcdefghijklmn', 'secret');
+    await expect(decryptToken('wrong-key-0123456789abcdefghijklmn', cipher)).rejects.toThrow();
   });
 });
