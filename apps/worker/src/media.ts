@@ -143,6 +143,50 @@ function normalizeContentType(raw: string | undefined): string {
 }
 
 /**
+ * True when the server did not tell us which image type the bytes are, either
+ * by omitting `Content-Type` or by serving a generic binary type (common on
+ * file/CDN endpoints). Only in that case do we sniff the bytes instead.
+ */
+function isGenericContentType(contentType: string): boolean {
+  return contentType === '' || contentType === 'application/octet-stream';
+}
+
+/**
+ * Identify the formats LinkedIn accepts from their magic bytes (PNG / JPEG /
+ * GIF). Returns the normalized content type, or null for anything else.
+ */
+function sniffImageType(bytes: Uint8Array): string | null {
+  if (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (bytes.byteLength >= 6) {
+    const sig = String.fromCharCode(
+      bytes[0]!,
+      bytes[1]!,
+      bytes[2]!,
+      bytes[3]!,
+      bytes[4]!,
+      bytes[5]!,
+    );
+    if (sig === 'GIF87a' || sig === 'GIF89a') return 'image/gif';
+  }
+  return null;
+}
+
+/**
  * Read a download into memory without ever buffering more than `maxBytes`:
  * reject a declared `Content-Length` before reading, then stream the body and
  * abort as soon as the accumulated size crosses the cap.
@@ -226,6 +270,11 @@ export async function loadImageBinary(
       if (SUPPORTED_IMAGE_TYPES[contentType]) {
         return { bytes: await cached.bytes(), contentType, r2Key };
       }
+      if (isGenericContentType(contentType)) {
+        const bytes = await cached.bytes();
+        const sniffed = sniffImageType(bytes);
+        if (sniffed) return { bytes, contentType: sniffed, r2Key };
+      }
     }
   }
 
@@ -249,19 +298,33 @@ export async function loadImageBinary(
     );
   }
 
-  const contentType = normalizeContentType(res.headers.get('content-type') ?? undefined);
-  if (!SUPPORTED_IMAGE_TYPES[contentType]) {
+  const declaredType = normalizeContentType(res.headers.get('content-type') ?? undefined);
+  const genericType = isGenericContentType(declaredType);
+  if (!genericType && !SUPPORTED_IMAGE_TYPES[declaredType]) {
     throw new MediaError(
       'fetch',
-      `Unsupported image type "${contentType || 'unknown'}" for ${imageUrl}: LinkedIn accepts JPG, PNG and GIF.`,
-      undefined,
-      false,
+      `Unsupported image type "${declaredType || 'unknown'}" for ${imageUrl}: LinkedIn accepts JPG, PNG and GIF.`,
     );
   }
 
   const bytes = await readImageBytes(res, imageUrl, MAX_IMAGE_BYTES);
   if (bytes.byteLength === 0) {
     throw new MediaError('fetch', `Image ${imageUrl} is empty (0 bytes).`, undefined, false);
+  }
+
+  // Missing or generic (`application/octet-stream`) Content-Type: the binary
+  // can still be a valid image, so trust the magic bytes. A recognized but
+  // unsupported declared type (e.g. image/webp) is rejected above.
+  let contentType = declaredType;
+  if (genericType) {
+    const sniffed = sniffImageType(bytes);
+    if (!sniffed) {
+      throw new MediaError(
+        'fetch',
+        `Unsupported image type "${declaredType || 'unknown'}" for ${imageUrl}: LinkedIn accepts JPG, PNG and GIF.`,
+      );
+    }
+    contentType = sniffed;
   }
 
   try {

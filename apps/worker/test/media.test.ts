@@ -416,6 +416,69 @@ describe('loadImageBinary', () => {
     expect(err.message).toContain('LinkedIn accepts JPG, PNG and GIF');
   });
 
+  it('sniffs PNG magic bytes when Content-Type is missing', async () => {
+    const bucket = createFakeBucket();
+    stubFetch(() => new Response(PNG_BYTES, { status: 200 }));
+
+    const stored = await loadImageBinary(envWith(bucket), 'post-sniff-png', IMAGE_URL);
+
+    expect(stored.contentType).toBe('image/png');
+    expect(stored.bytes.byteLength).toBe(PNG_BYTES.byteLength);
+    expect(bucket.objects.get('posts/post-sniff-png/image')?.contentType).toBe('image/png');
+  });
+
+  it('sniffs JPEG magic bytes when Content-Type is application/octet-stream', async () => {
+    const bucket = createFakeBucket();
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    stubFetch(
+      () =>
+        new Response(jpeg, {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream' },
+        }),
+    );
+
+    const stored = await loadImageBinary(envWith(bucket), 'post-sniff-jpeg', IMAGE_URL);
+
+    expect(stored.contentType).toBe('image/jpeg');
+  });
+
+  it('sniffs GIF magic bytes when Content-Type is application/octet-stream', async () => {
+    const bucket = createFakeBucket();
+    const gif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]); // GIF89a…
+    stubFetch(
+      () =>
+        new Response(gif, {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream' },
+        }),
+    );
+
+    const stored = await loadImageBinary(envWith(bucket), 'post-sniff-gif', IMAGE_URL);
+
+    expect(stored.contentType).toBe('image/gif');
+  });
+
+  it('rejects application/octet-stream bytes that are not a supported image', async () => {
+    const bucket = createFakeBucket();
+    const notAnImage = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    stubFetch(
+      () =>
+        new Response(notAnImage, {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream' },
+        }),
+    );
+
+    const err = (await loadImageBinary(envWith(bucket), 'post-sniff-bad', IMAGE_URL).catch(
+      (e: unknown) => e,
+    )) as MediaError;
+
+    expect(err.step).toBe('fetch');
+    expect(err.message).toContain('LinkedIn accepts JPG, PNG and GIF');
+    expect(bucket.objects.size).toBe(0);
+  });
+
   it('reports a non-OK download', async () => {
     const bucket = createFakeBucket();
     stubFetch(() => new Response('nope', { status: 404 }));
