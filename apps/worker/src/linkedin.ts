@@ -48,7 +48,7 @@ export const FEEDSHARE_IMAGE_RECIPE = 'urn:li:digitalmediaRecipe:feedshare-image
 /** Key of the upload mechanism object in the `registerUpload` response. */
 const MEDIA_UPLOAD_MECHANISM = 'com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest';
 
-/** Attach the HTTP status to thrown errors so the scheduler can spot 401/403. */
+/** Attach the HTTP status to thrown errors so the scheduler can classify the failure (auth vs transient vs permanent). */
 function httpError(message: string, status: number): Error {
   const err = new Error(message);
   (err as Error & { status: number }).status = status;

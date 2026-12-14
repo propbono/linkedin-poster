@@ -323,7 +323,7 @@ export class Repo {
   /**
    * Update an editable post (Markdown + schedule). Posts that are already
    * POSTED are never modified — this is the "never accidentally republish"
-   * guard. Only PENDING / FAILED / AUTH_NEEDED posts are editable.
+   * guard. Only non-POSTED posts (PENDING / POSTING / FAILED / AUTH_NEEDED) are editable.
    */
   async updatePost(
     id: string,
