@@ -475,7 +475,7 @@ That is eight secrets; the numbered steps below set all of them.
    ```bash
    cd apps/worker
    pnpm exec wrangler d1 create linkedin-poster-db
-   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001, 0002, 0003, 0004)
+   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001, 0002, 0003, 0004, 0005)
    pnpm exec wrangler r2 bucket create linkedin-poster-media             # image posts
    ```
 
@@ -489,7 +489,8 @@ That is eight secrets; the numbered steps below set all of them.
    `SCHEMA_STATEMENTS` in `apps/worker/src/db.ts`), but applying migrations
    keeps `wrangler d1 migrations list` honest (the login throttle table is
    `0002_login_attempts`, the image columns are `0003_media`, the first-comment
-   columns are `0004_first_comment`). Note that migrations are not idempotent by
+   columns are `0004_first_comment`, and `0005_drop_oauth_states` removes the
+   now-unused `oauth_states` table). Note that migrations are not idempotent by
    design (`0003_media` runs plain `ALTER TABLE … ADD COLUMN`), so apply each one
    once; the runtime fallback tolerates an already-added column. Migrations are
    never applied by a build or by `wrangler deploy` — only by this command (or
@@ -597,7 +598,7 @@ curl -i $W/api/posts
 # 3. Secrets arrived: expect all eight names (no values are printed)
 cd apps/worker && pnpm exec wrangler secret list
 
-# 4. Schema is applied: all four migrations show as applied
+# 4. Schema is applied: all five migrations show as applied
 pnpm exec wrangler d1 migrations list linkedin-poster-db --remote
 
 # 5. Image storage is bound: expect the MEDIA bucket name
@@ -686,8 +687,10 @@ existing database — that is how you lose the posts.
 - **D1:** schema changes are forward-only. `0002_login_attempts` is additive
   (`CREATE TABLE IF NOT EXISTS`) and `0004_first_comment` only adds nullable
   `posts` columns (`ALTER TABLE … ADD COLUMN`), so an older worker still runs
-  against the newer schema; a future destructive change needs its own migration
-  and a data backup (`wrangler d1 export`).
+  against the newer schema. `0005_drop_oauth_states` is the one destructive
+  migration — it drops the `oauth_states` table, which is safe because the OAuth
+  state is now stateless (nothing reads or writes it); any future destructive
+  change needs its own migration and a data backup (`wrangler d1 export`).
 
 ### Optional: custom domains
 

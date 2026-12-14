@@ -1,7 +1,9 @@
--- D1 schema for the LinkedIn poster worker.
--- Applied idempotently at worker startup (see src/db.ts SCHEMA_STATEMENTS); this
--- file is the authoritative reference and can also be applied with
--- `pnpm exec wrangler d1 migrations apply linkedin-poster-db` for production.
+-- Initial D1 schema for the LinkedIn poster worker (migration 0001).
+-- Forward-only history: later migrations add or drop tables and columns
+-- (0002_login_attempts, 0003_media, 0004_first_comment, 0005_drop_oauth_states).
+-- The live, authoritative schema is `SCHEMA_STATEMENTS` in src/db.ts, which also
+-- applies idempotently at worker startup. This file is the 0001 migration and is
+-- applied with `pnpm exec wrangler d1 migrations apply linkedin-poster-db`.
 
 CREATE TABLE IF NOT EXISTS posts (
   id TEXT PRIMARY KEY,
