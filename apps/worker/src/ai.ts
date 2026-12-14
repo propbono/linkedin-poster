@@ -22,7 +22,7 @@ const OLLAMA_DEFAULT_MODEL = 'llama3.2:3b';
 
 const SYSTEM_PROMPT =
   'You are an expert LinkedIn post writer. You write in Markdown. ' +
-  'Keep posts under 3000 characters, use short paragraphs, and include a few #hashtags where natural. ' +
+  'Keep posts under 2,950 characters (a safety margin within LinkedIn\'s 3,000-character limit), use short paragraphs, and include a few #hashtags where natural. ' +
   'Output ONLY the Markdown for the post — no preamble, no explanation, no code fences.';
 
 function buildUserPrompt(req: AIRequest): string {

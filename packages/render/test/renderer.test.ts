@@ -7,7 +7,7 @@ import {
   normalizeScheduledAt,
 } from '../src/frontmatter';
 import { toLittleText } from '../src/little-text';
-import { LINKEDIN_MAX_CHARS, LINKEDIN_MAX_COMMENT_CHARS } from '../src/types';
+import { LINKEDIN_MAX_CHARS, LINKEDIN_MAX_COMMENT_CHARS, LINKEDIN_DOCUMENTED_MAX_CHARS, LINKEDIN_CHAR_SAFETY_MARGIN } from '../src/types';
 
 describe('renderMarkdown', () => {
   it('renders headings as plain lines', () => {
@@ -65,11 +65,46 @@ describe('renderMarkdown', () => {
     expect(r.has_link_card).toBe(true);
   });
 
-  it('reports character count in code points', () => {
+  it('reports character count in UTF-16 code units (conservative)', () => {
     const r = renderMarkdown('Hi 😀');
     expect(r.text).toBe('Hi 😀');
-    expect(r.char_count).toBe(4); // H, i, space, emoji
-    expect(r.char_count).toBe([...r.text].length);
+    expect(r.char_count).toBe(5); // 'H', 'i', ' ' + 2 UTF-16 code units for the emoji
+    expect(r.char_count).toBe(r.text.length);
+  });
+
+  it('enforces the post cap with a safety margin under the documented 3,000 limit', () => {
+    expect(LINKEDIN_DOCUMENTED_MAX_CHARS).toBe(3000);
+    expect(LINKEDIN_CHAR_SAFETY_MARGIN).toBeGreaterThan(0);
+    expect(LINKEDIN_MAX_CHARS).toBe(LINKEDIN_DOCUMENTED_MAX_CHARS - LINKEDIN_CHAR_SAFETY_MARGIN);
+    expect(LINKEDIN_MAX_CHARS).toBeLessThan(3000);
+    // Astral emoji are two UTF-16 code units each, so 1,476 emoji (1,476 code
+    // points) already exceed the enforced cap.
+    const r = renderMarkdown('😀'.repeat(1476));
+    expect([...r.text].length).toBe(1476);
+    expect(r.char_count).toBe(2952);
+    expect(r.char_count).toBeGreaterThan(LINKEDIN_MAX_CHARS);
+  });
+
+  it('only closes a fence with a run at least as long as the opener', () => {
+    const r = renderMarkdown('````\n```\nconst x = 1;\n````');
+    expect(r.text).toBe('```\nconst x = 1;');
+  });
+
+  it('keeps a shorter tilde fence line inside a longer fence', () => {
+    const r = renderMarkdown('~~~~\n~~~\ncode\n~~~~');
+    expect(r.text).toBe('~~~\ncode');
+  });
+
+  it('keeps a balanced-parentheses image URL intact', () => {
+    const r = renderMarkdown('![x](https://example.com/a_(1).png)');
+    expect(r.text).toBe('');
+    expect(r.images).toEqual([{ url: 'https://example.com/a_(1).png' }]);
+  });
+
+  it('keeps a balanced-parentheses link URL intact', () => {
+    const r = renderMarkdown('See [doc](https://en.wikipedia.org/wiki/Foo_(bar)) now');
+    expect(r.urls).toEqual(['https://en.wikipedia.org/wiki/Foo_(bar)']);
+    expect(r.text).toBe('See https://en.wikipedia.org/wiki/Foo_(bar) now');
   });
 
   it('collapses blank line runs', () => {
@@ -235,6 +270,30 @@ describe('splitMarkdownFile', () => {
   it('ignores an empty frontmatter image', () => {
     const { data } = parseFrontmatter(['---', 'image:', '---', 'x']);
     expect(extractImage(data)).toBeUndefined();
+  });
+
+  it('warns when a leading --- is consumed as a separator with no closing fence', () => {
+    const result = splitMarkdownFile('---\n\n# Just one post');
+    expect(result.posts).toHaveLength(1);
+    expect(result.warnings.join('\n')).toContain('empty first section');
+  });
+
+  it('warns when a --- block swallows body text as frontmatter', () => {
+    const result = splitMarkdownFile(['---', '# One', '---', '# Two'].join('\n'));
+    expect(result.warnings.join('\n')).toContain('not `key: value` frontmatter');
+  });
+
+  it('keeps an escaped --- line inside one post body instead of splitting', () => {
+    const result = splitMarkdownFile(['# One', '\\---', 'still one post'].join('\n'));
+    expect(result.posts).toHaveLength(1);
+    expect(result.posts[0]!.markdown).toBe('# One\n\\---\nstill one post');
+    expect(renderMarkdown(result.posts[0]!.markdown).text).toBe('One\n---\nstill one post');
+  });
+
+  it('warns about an empty section between separators', () => {
+    const result = splitMarkdownFile(['---', '---', '---', '# Two'].join('\n'));
+    expect(result.posts).toHaveLength(1);
+    expect(result.warnings.join('\n')).toContain('empty post section');
   });
 });
 

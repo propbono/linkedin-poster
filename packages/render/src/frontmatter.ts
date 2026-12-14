@@ -127,7 +127,14 @@ export function extractImage(frontmatter: Record<string, string>): string | unde
  *
  * Posts are separated by a horizontal rule (`---` on its own line). Each
  * section may open with a YAML frontmatter block (`--- … ---`) carrying
- * per-post metadata such as `scheduled_at` and an optional `image`.
+ * per-post metadata such as `scheduled_at` and an optional `image`. A body
+ * line written as `\---` is a literal `---` (never a separator).
+ *
+ * Because a bare `---` line inside a body would otherwise silently split one
+ * post into two, `warnings` reports the ambiguous cases: a leading `---` with
+ * no closing `---` (treated as a separator, leaving an empty first section),
+ * a `---` block whose contents are not `key: value` metadata (body text
+ * swallowed as frontmatter), and empty sections skipped between separators.
  */
 export function splitMarkdownFile(content: string): MarkdownFileResult {
   const warnings: string[] = [];
@@ -154,15 +161,30 @@ export function splitMarkdownFile(content: string): MarkdownFileResult {
         }
       }
       if (close !== -1) {
-        frontmatter = parseKeyValueLines(lines.slice(i + 1, close));
+        const fmLines = lines.slice(i + 1, close);
+        frontmatter = parseKeyValueLines(fmLines);
+        const swallowed = fmLines.filter(
+          (l) => l.trim() !== '' && !/^\s*[A-Za-z0-9_-]+\s*:/.test(l),
+        );
+        if (swallowed.length > 0) {
+          warnings.push(
+            'A "---" block contained lines that are not `key: value` frontmatter and were dropped. ' +
+              'If that `---` was meant as a post separator, escape it as "\\---" to keep it in the body.',
+          );
+        }
         i = close + 1;
       } else {
         // Opening fence with no closing fence: treat the fence as a separator.
+        warnings.push(
+          'The file starts with "---" and has no closing "---": it was treated as a post separator, ' +
+            'leaving an empty first section. Escape it as "\\---" for a literal "---".',
+        );
         i++;
       }
     }
 
-    // Collect the body until the next `---` separator (or EOF).
+    // Collect the body until the next `---` separator (or EOF). `\---` is an
+    // escaped literal `---` inside the body, never a separator.
     const body: string[] = [];
     while (i < n && lines[i]!.trim() !== '---') {
       body.push(lines[i]!);
@@ -171,7 +193,10 @@ export function splitMarkdownFile(content: string): MarkdownFileResult {
     if (i < n && lines[i]!.trim() === '---') i++; // consume the separator
 
     const markdown = body.join('\n').trim();
-    if (markdown === '' && Object.keys(frontmatter).length === 0) continue;
+    if (markdown === '' && Object.keys(frontmatter).length === 0) {
+      warnings.push('An empty post section between "---" separators was ignored.');
+      continue;
+    }
 
     posts.push({
       markdown,

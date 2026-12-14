@@ -145,7 +145,7 @@ function linkCardView(
   };
 }
 
-/** Render Markdown and enforce the LinkedIn 3,000-char limit and image rules. */
+/** Render Markdown and enforce the post length cap (2,950 — a safety margin under LinkedIn's documented 3,000) and image rules. */
 function renderForPost(
   markdown: string,
   frontmatterImage?: string,
@@ -154,7 +154,7 @@ function renderForPost(
   if (rendered.char_count > LINKEDIN_MAX_CHARS) {
     return {
       ok: false,
-      error: `Post is ${rendered.char_count} characters; LinkedIn allows ${LINKEDIN_MAX_CHARS}`,
+      error: `Post is ${rendered.char_count} characters; the ${LINKEDIN_MAX_CHARS}-character cap is a safety margin under LinkedIn's 3,000`,
     };
   }
   const image = resolveImageUrl(rendered.images, frontmatterImage);
@@ -643,7 +643,7 @@ app.patch('/api/posts/:id', async (c) => {
   if (typeof body['markdown'] === 'string') {
     const rendered = renderMarkdown(body['markdown']);
     if (rendered.char_count > LINKEDIN_MAX_CHARS) {
-      return c.json({ error: `Post is ${rendered.char_count} characters; LinkedIn allows ${LINKEDIN_MAX_CHARS}` }, 400);
+      return c.json({ error: `Post is ${rendered.char_count} characters; the ${LINKEDIN_MAX_CHARS}-character cap is a safety margin under LinkedIn's 3,000` }, 400);
     }
 
     let imageUrl: string | null;

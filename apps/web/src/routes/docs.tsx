@@ -390,6 +390,10 @@ export function Docs() {
         <P>
           One file = one or many posts. Posts are separated by a horizontal rule (<code>---</code>{' '}
           on its own line). Each section may open with a YAML frontmatter block (<code>--- … ---</code>).
+          A <code>---</code> line meant as body text must be escaped as <code>\---</code>; without
+          that it splits the post (the parser warns when a split looks accidental, e.g. a leading{' '}
+          <code>---</code> with no closing fence or a <code>---</code> block holding non-metadata
+          text).
         </P>
         <Code>{mdExample}</Code>
 
@@ -439,8 +443,10 @@ export function Docs() {
         </ul>
         <P>
           Exactly one URL in a post makes it a link card (<code>has_link_card: true</code>, with{' '}
-          <code>link_url</code> set). The 3,000-character limit (Unicode code points) is enforced on
-          create/upload — oversized posts are rejected with an error.
+          <code>link_url</code> set). LinkedIn documents a 3,000-character cap but not its exact
+          counting rule, so length is counted conservatively in UTF-16 code units and capped at
+          2,950 (<code>LINKEDIN_MAX_CHARS</code>) to keep a safety margin. Oversized posts are
+          rejected with an error on create/upload.
         </P>
 
         <H3>First comment</H3>

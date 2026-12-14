@@ -232,7 +232,8 @@ export function Compose() {
           </button>
           {overLimit && (
             <p className="error-text" style={{ marginTop: 8 }}>
-              Post is over the LinkedIn 3,000-character limit.
+              Post is over the {LINKEDIN_MAX_CHARS}-character limit (a safety margin under
+              LinkedIn's 3,000).
             </p>
           )}
           {commentOverLimit && (

@@ -103,7 +103,11 @@ export interface MarkdownPostDraft {
 export interface RenderResult {
   /** The exact plain text that will be sent to LinkedIn (ugcPosts shareCommentary.text). */
   text: string;
-  /** Character count (Unicode code points), matching LinkedIn's 3,000-char limit. */
+  /**
+   * Character count in UTF-16 code units (`String#length`) — a conservative
+   * upper bound on code points and grapheme clusters. LinkedIn's exact
+   * counting rule is not documented; see `LINKEDIN_MAX_CHARS` for the margin.
+   */
   char_count: number;
   /** All non-image URLs found in the source, in order. */
   urls: string[];
@@ -121,7 +125,21 @@ export interface RenderResult {
   dropped_link_url: string | null;
 }
 
-export const LINKEDIN_MAX_CHARS = 3000;
+/** LinkedIn's documented post-character cap (the counting rule is not published). */
+export const LINKEDIN_DOCUMENTED_MAX_CHARS = 3000;
+
+/**
+ * Safety margin under the documented cap, covering the uncertainty between our
+ * conservative UTF-16 code-unit count and LinkedIn's own counting rule.
+ */
+export const LINKEDIN_CHAR_SAFETY_MARGIN = 50;
+
+/**
+ * Post length cap enforced by this app: the documented 3,000 limit minus the
+ * safety margin (2,950), compared against `RenderResult.char_count` (UTF-16
+ * code units).
+ */
+export const LINKEDIN_MAX_CHARS = LINKEDIN_DOCUMENTED_MAX_CHARS - LINKEDIN_CHAR_SAFETY_MARGIN;
 
 /** LinkedIn caps a comment's text at 1,250 characters (v2 socialActions comments). */
 export const LINKEDIN_MAX_COMMENT_CHARS = 1250;
