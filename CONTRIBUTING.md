@@ -27,9 +27,10 @@ pnpm build       # render → dist, worker typecheck, web vite build
 ```
 
 There is no separate lint step; `typecheck` plus the tests are the gate. Run all
-three before opening a pull request — they are exactly what CI runs
-(`.github/workflows/ci.yml`, on every PR and every push to `main`, no secrets and
-no deploy).
+three before opening a pull request — they are exactly what the CI gate runs
+(`.github/workflows/ci.yml`, on every PR and every push to `main`; it uses no
+secrets and performs no deploy). Pushing to `main` also triggers the production
+deploy (`.github/workflows/deploy.yml`, which repeats the same gate first).
 
 To run one package's tests:
 
