@@ -19,7 +19,8 @@ import type { ImageAttachment, RenderResult } from './types';
  *
  * Rules (locked in the requirements research §4.4):
  *   - `# Heading`        → heading text on its own line
- *   - `**bold**`/`_i_`   → literal text, markers stripped
+ *   - `**bold**`/`_i_`   → literal text, markers stripped (only when they form
+ *     a valid emphasis pair; a lone `*`/`_` such as `2 * 3` is kept verbatim)
  *   - `- item` / `* item`→ `• item`
  *   - `1. item`          → `1. item`
  *   - `[text](url)`      → the URL as plain text
