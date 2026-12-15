@@ -5,10 +5,19 @@ import path from 'node:path';
 
 /**
  * Migration safety guard: every file under `apps/worker/migrations/` must be
- * non-lossy. A destructive statement is only allowed when the file carries an
- * explicit `-- destructive-approved: <reason>` marker comment (reserved for a
- * change the operator approved). This suite runs as part of `pnpm test`, so CI
- * fails a PR that adds an unmarked destructive migration.
+ * non-lossy. A destructive statement is allowed only when BOTH of these hold:
+ *
+ *   1. The file is listed in `APPROVED_DESTRUCTIVE_MIGRATIONS` below. Adding a
+ *      filename there is the record of captain approval: it must be reviewed
+ *      and approved by a human, and `main` is branch-protected with required
+ *      review so the entry cannot land without an approved pull request.
+ *   2. The file carries an explicit `-- destructive-approved: <reason>` marker
+ *      comment explaining why the loss is acceptable.
+ *
+ * An agent can write the marker itself, so the marker alone is not enough; the
+ * allowlist entry is the out-of-band approval gate. This suite runs as part of
+ * `pnpm test`, so CI fails a PR that adds a destructive migration missing
+ * either requirement.
  */
 
 const MIGRATIONS_DIR = path.resolve(
@@ -17,6 +26,16 @@ const MIGRATIONS_DIR = path.resolve(
 );
 
 const APPROVAL_MARKER = /^[ \t]*--[ \t]*destructive-approved:[ \t]*\S+[^\r\n]*$/im;
+
+/**
+ * Captain-approved destructive migrations. Each entry is an explicit,
+ * human-reviewed approval of a specific migration file. A filename may only be
+ * added here via a reviewed pull request against the branch-protected `main`;
+ * the entry itself is the record of captain approval.
+ */
+const APPROVED_DESTRUCTIVE_MIGRATIONS = new Set<string>([
+  '0005_drop_oauth_states.sql',
+]);
 
 const DESTRUCTIVE_PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: 'DROP TABLE', re: /\bDROP\s+TABLE\b/i },
@@ -45,7 +64,14 @@ export function migrationViolations(files: Array<{ name: string; sql: string }>)
   const violations: string[] = [];
   for (const { name, sql } of files) {
     const destructive = destructiveStatements(sql);
-    if (destructive.length > 0 && !hasDestructiveApproval(sql)) {
+    if (destructive.length === 0) continue;
+    if (!APPROVED_DESTRUCTIVE_MIGRATIONS.has(name)) {
+      violations.push(
+        `${name}: ${destructive.join(', ')} without a captain-approved allowlist entry`,
+      );
+      continue;
+    }
+    if (!hasDestructiveApproval(sql)) {
       violations.push(
         `${name}: ${destructive.join(', ')} without a "-- destructive-approved: <reason>" comment`,
       );
@@ -83,17 +109,30 @@ describe('migration guard: destructive statement detection', () => {
 });
 
 describe('migration guard: approval marker', () => {
-  it('waives a destructive statement only with a reason', () => {
+  it('waives a destructive statement only with an allowlist entry and a reason', () => {
     const sql = [
       '-- destructive-approved: drops an unused table after its data was migrated',
       'DROP TABLE IF EXISTS old_table;',
     ].join('\n');
-    expect(migrationViolations([{ name: '0006_drop_old.sql', sql }])).toEqual([]);
+    expect(migrationViolations([{ name: '0005_drop_oauth_states.sql', sql }])).toEqual([]);
   });
 
-  it('rejects a marker with no reason', () => {
+  it('rejects a destructive migration missing the allowlist entry even with a marker', () => {
+    const sql = [
+      '-- destructive-approved: drops an unused table after its data was migrated',
+      'DROP TABLE IF EXISTS old_table;',
+    ].join('\n');
+    const violations = migrationViolations([{ name: '0006_drop_old.sql', sql }]);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain('0006_drop_old.sql');
+    expect(violations[0]).toContain('allowlist');
+  });
+
+  it('rejects an allowlisted migration whose marker has no reason', () => {
     const sql = ['-- destructive-approved:', 'DROP TABLE old_table;'].join('\n');
-    expect(migrationViolations([{ name: '0006_drop_old.sql', sql }])).toHaveLength(1);
+    const violations = migrationViolations([{ name: '0005_drop_oauth_states.sql', sql }]);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain('destructive-approved');
   });
 
   it('rejects an unmarked destructive migration', () => {
@@ -120,9 +159,10 @@ describe('migration guard: apps/worker/migrations', () => {
     expect(migrationViolations(files)).toEqual([]);
   });
 
-  it('grandfathers 0005_drop_oauth_states.sql with an explicit marker', () => {
+  it('grandfathers 0005_drop_oauth_states.sql with an allowlist entry and a marker', () => {
     const sql = readFileSync(path.join(MIGRATIONS_DIR, '0005_drop_oauth_states.sql'), 'utf8');
     expect(destructiveStatements(sql)).toContain('DROP TABLE');
     expect(hasDestructiveApproval(sql)).toBe(true);
+    expect(migrationViolations([{ name: '0005_drop_oauth_states.sql', sql }])).toEqual([]);
   });
 });
