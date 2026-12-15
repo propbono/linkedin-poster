@@ -20,6 +20,33 @@ describe('renderMarkdown', () => {
     expect(r.text).toBe('This is bold and italic and also italic.');
   });
 
+  it('leaves asterisks in a plain-text cron expression unchanged', () => {
+    const r = renderMarkdown('crons = ["*/15 * * * *"]');
+    expect(r.text).toBe('crons = ["*/15 * * * *"]');
+  });
+
+  it('leaves asterisks in prose multiplication, globs and SQL unchanged', () => {
+    expect(renderMarkdown('2 * 3 * 4').text).toBe('2 * 3 * 4');
+    expect(renderMarkdown('ls *.md').text).toBe('ls *.md');
+    expect(renderMarkdown('SELECT * FROM posts WHERE a = 1').text).toBe(
+      'SELECT * FROM posts WHERE a = 1',
+    );
+  });
+
+  it('strips real asterisk and underscore emphasis', () => {
+    expect(renderMarkdown('**bold**').text).toBe('bold');
+    expect(renderMarkdown('__bold__').text).toBe('bold');
+    expect(renderMarkdown('*italic*').text).toBe('italic');
+    expect(renderMarkdown('_italic_').text).toBe('italic');
+    expect(renderMarkdown('~~strike~~').text).toBe('strike');
+    expect(renderMarkdown('**a** and **b**').text).toBe('a and b');
+  });
+
+  it('leaves a lone asterisk untouched', () => {
+    expect(renderMarkdown('a * b').text).toBe('a * b');
+    expect(renderMarkdown('*').text).toBe('*');
+  });
+
   it('renders unordered lists as bullets', () => {
     const r = renderMarkdown('- one\n- two\n* three');
     expect(r.text).toBe('• one\n• two\n• three');

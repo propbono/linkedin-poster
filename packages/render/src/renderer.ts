@@ -19,7 +19,8 @@ import type { ImageAttachment, RenderResult } from './types';
  *
  * Rules (locked in the requirements research §4.4):
  *   - `# Heading`        → heading text on its own line
- *   - `**bold**`/`_i_`   → literal text, markers stripped
+ *   - `**bold**`/`_i_`   → literal text, markers stripped (only when they form
+ *     a valid emphasis pair; a lone `*`/`_` such as `2 * 3` is kept verbatim)
  *   - `- item` / `* item`→ `• item`
  *   - `1. item`          → `1. item`
  *   - `[text](url)`      → the URL as plain text
@@ -35,6 +36,92 @@ const PLACEHOLDER_RE = /\u0001(\d+)\u0001/g;
 /** Strip common trailing punctuation that is not part of a URL. */
 function cleanUrl(url: string): string {
   return url.replace(/[.,;:!?]+$/, '');
+}
+
+type DelimiterRun = {
+  char: '*' | '_';
+  count: number;
+  canOpen: boolean;
+  canClose: boolean;
+};
+
+function isWhitespace(ch: string | undefined): boolean {
+  return ch === undefined || /\s/.test(ch);
+}
+
+function isPunctuation(ch: string | undefined): boolean {
+  return ch !== undefined && /[\p{P}\p{S}]/u.test(ch);
+}
+
+/**
+ * Strip `*`/`_` emphasis markers using CommonMark's delimiter-run rules: an
+ * opening run may not be followed by whitespace, a closing run may not be
+ * preceded by whitespace, and intraword `_` runs do not open/close. Runs of
+ * different lengths are distinct delimiters, so a `*` inside `**` (or `***`)
+ * never pairs as a single `*`. Plain text such as a cron schedule, `2 * 3`,
+ * `ls *.md`, or `SELECT * FROM t` is left untouched.
+ */
+function stripEmphasis(src: string): string {
+  const parts: Array<string | DelimiterRun> = [];
+  let i = 0;
+  let textStart = 0;
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch !== '*' && ch !== '_') {
+      i++;
+      continue;
+    }
+    if (i > textStart) parts.push(src.slice(textStart, i));
+    let end = i + 1;
+    while (end < src.length && src[end] === ch) end++;
+    const before = i > 0 ? src[i - 1] : undefined;
+    const after = end < src.length ? src[end] : undefined;
+    const beforeWs = isWhitespace(before);
+    const afterWs = isWhitespace(after);
+    const beforePunct = isPunctuation(before);
+    const afterPunct = isPunctuation(after);
+    const leftFlanking = !afterWs && (!afterPunct || beforeWs || beforePunct);
+    const rightFlanking = !beforeWs && (!beforePunct || afterWs || afterPunct);
+    const canOpen = ch === '*'
+      ? leftFlanking
+      : leftFlanking && (!rightFlanking || beforePunct);
+    const canClose = ch === '*'
+      ? rightFlanking
+      : rightFlanking && (!leftFlanking || afterPunct);
+    parts.push({ char: ch, count: end - i, canOpen, canClose });
+    i = end;
+    textStart = i;
+  }
+  if (textStart < src.length) parts.push(src.slice(textStart));
+
+  // Pair each closing run with the nearest preceding opening run of the same
+  // character and length; matched runs lose all their marker characters.
+  const runs = parts.filter((p): p is DelimiterRun => typeof p !== 'string');
+  for (let ci = 0; ci < runs.length; ci++) {
+    const closer = runs[ci]!;
+    if (!closer.canClose || closer.count === 0) continue;
+    for (let oi = ci - 1; oi >= 0; oi--) {
+      const opener = runs[oi]!;
+      if (
+        opener.count === 0 ||
+        !opener.canOpen ||
+        opener.char !== closer.char ||
+        opener.count !== closer.count
+      ) {
+        continue;
+      }
+      opener.count = 0;
+      closer.count = 0;
+      break;
+    }
+  }
+
+  let out = '';
+  for (const part of parts) {
+    if (typeof part === 'string') out += part;
+    else if (part.count > 0) out += part.char.repeat(part.count);
+  }
+  return out;
 }
 
 /**
@@ -183,12 +270,7 @@ function processInline(text: string, urls: string[], images: ImageAttachment[]):
   });
 
   // 6. Emphasis — markers stripped (no rich text on LinkedIn).
-  s = s
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/(^|[^*])\*([^*\s][^*]*?)\*(?!\*)/g, '$1$2')
-    .replace(/(^|[^_])\b_([^_\s][^_]*?)_\b/g, '$1$2')
-    .replace(/~~([^~]+)~~/g, '$1');
+  s = stripEmphasis(s).replace(/~~([^~]+)~~/g, '$1');
 
   // 7. Restore stashed literal fragments.
   s = s.replace(PLACEHOLDER_RE, (_m, i: string) => ph[Number(i)] ?? '');
