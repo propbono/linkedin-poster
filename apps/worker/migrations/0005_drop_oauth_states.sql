@@ -1,3 +1,5 @@
+-- destructive-approved: drops the unused `oauth_states` table, replaced by
+-- stateless HMAC-signed OAuth state; applied before the migration guard existed.
 -- Drop the now-unused `oauth_states` table.
 --
 -- The OAuth `state` became stateless (HMAC-signed, see src/oauth.ts), so the

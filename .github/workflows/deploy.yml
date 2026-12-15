@@ -1,0 +1,84 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time: never cancel an in-flight deploy (a half-applied
+# migration or worker/web skew would be left behind); queue the next one.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TURBO_TELEMETRY_DISABLED: "1"
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+jobs:
+  deploy:
+    name: verify / migrate / deploy worker / deploy web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          # Keep in sync with "packageManager" in package.json.
+          version: 10.7.1
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Turborepo local cache; keyed on the lockfile so repeat runs restore it.
+      - name: Cache Turborepo
+        uses: actions/cache@v4
+        with:
+          path: .turbo
+          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      # The same gate as ci.yml: never deploy a commit that does not pass it.
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      # Forward-only, non-lossy migrations (checked by the worker test suite).
+      # D1 records applied migrations by name, so only pending ones run.
+      - name: Apply pending D1 migrations
+        working-directory: apps/worker
+        run: pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote
+
+      - name: Deploy worker
+        working-directory: apps/worker
+        run: pnpm exec wrangler deploy
+
+      # VITE_API_URL is inlined into the SPA bundle at build time;
+      # apps/web/turbo.json pins it as a build cache input.
+      - name: Build web app
+        env:
+          VITE_API_URL: https://linkedin-poster-worker.puffythoughts.workers.dev
+        run: pnpm exec turbo run build --filter=@linkedin-poster/web --force
+
+      - name: Deploy web app
+        working-directory: apps/web
+        run: pnpm exec wrangler pages deploy dist --project-name linkedin-poster-web --branch main

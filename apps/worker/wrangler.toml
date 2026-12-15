@@ -8,7 +8,7 @@ enabled = true
 [[d1_databases]]
 binding = "DB"
 database_name = "linkedin-poster-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "634987d8-722b-43a7-b707-0ba2d19a5ebf"
 
 # Image posts: the source binary of a post that carries an image is stored here
 # (never in D1). Create once with
@@ -26,18 +26,23 @@ crons = ["*/15 * * * *"]
 # TOKEN_ENCRYPTION_KEY, DEEPSEEK_API_KEY, APP_PASSWORD, AUTH_SECRET, AGENT_TOKEN,
 # APP_URL) live in .dev.vars for local dev and in Workers Secrets for production.
 #
-# ENVIRONMENT="dev" keeps the auth gate off while AUTH_SECRET is unset, so local
-# `pnpm dev` works without secrets. The bypass additionally requires a local
-# APP_URL origin AND a local request hostname (localhost / 127.0.0.1 / [::1]).
-# APP_URL is deliberately NOT committed here: it lives in .dev.vars locally
-# (and as a Worker secret in production) so only an explicitly set local origin
-# can ever enable the bypass. A deploy that never sets a local APP_URL can
-# never bypass, no matter how ENVIRONMENT is set; still
-# set ENVIRONMENT="production" before deploying so a missing secret fails closed
-# with 503. The debug scheduler route is not enabled by ENVIRONMENT=dev either:
-# it needs the explicit ENABLE_DEBUG_SCHEDULER="true" opt-in (never commit it).
-LINKEDIN_REDIRECT_URI = "http://localhost:8787/api/auth/callback"
+# These are the PRODUCTION values (applied by .github/workflows/deploy.yml on
+# every push to main). Local dev overrides them in `.dev.vars`: `wrangler dev`
+# merges `.dev.vars` on top of `[vars]`, so `.dev.vars.example` sets
+# ENVIRONMENT=dev and the localhost LINKEDIN_REDIRECT_URI for `pnpm dev`.
+#
+# ENVIRONMENT="dev" (local only) keeps the auth gate off while AUTH_SECRET is
+# unset. The bypass additionally requires a local APP_URL origin AND a local
+# request hostname (localhost / 127.0.0.1 / [::1]). APP_URL is deliberately NOT
+# committed here: it lives in .dev.vars locally (and as a Worker secret in
+# production) so only an explicitly set local origin can ever enable the
+# bypass. A deploy that never sets a local APP_URL can never bypass, no matter
+# how ENVIRONMENT is set; ENVIRONMENT="production" here makes a missing secret
+# fail closed with 503. The debug scheduler route is not enabled by
+# ENVIRONMENT=dev either: it needs the explicit ENABLE_DEBUG_SCHEDULER="true"
+# opt-in (never commit it).
+LINKEDIN_REDIRECT_URI = "https://linkedin-poster-worker.puffythoughts.workers.dev/api/auth/callback"
 DEFAULT_DAILY_CAP = "5"
-ENVIRONMENT = "dev"
+ENVIRONMENT = "production"
 # Optional session lifetime in seconds (default 30 days).
 # SESSION_TTL_SECONDS = "2592000"
