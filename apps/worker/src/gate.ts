@@ -14,8 +14,9 @@
  * `ENVIRONMENT=dev`, `AUTH_SECRET` unset, a local `APP_URL` origin **and** a
  * local request hostname (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) —
  * so `pnpm dev` works without secrets while a deployed worker can never open
- * itself up, not even if `ENVIRONMENT=dev` ships to production by accident (it
- * does: `wrangler.toml` sets it). The local `APP_URL` check is the
+ * itself up, not even if `ENVIRONMENT=dev` ships to production by accident
+ * (the committed `wrangler.toml` value is `"production"`; `pnpm dev` overrides
+ * it to `dev` via `.dev.vars`). The local `APP_URL` check is the
  * non-client-forgeable signal: the request hostname comes from the
  * client-supplied `Host` header and can be spoofed, whereas `APP_URL` is the
  * worker's own config. The bypass still keys on `AUTH_SECRET` alone, so a
@@ -91,9 +92,9 @@ export function isLocalAppUrl(env: Env): boolean {
 /**
  * The documented local-dev exception: `ENVIRONMENT=dev` **and** no `AUTH_SECRET`
  * **and** a local `APP_URL` origin **and** a local request hostname. All four
- * must hold, so a deployed worker whose `ENVIRONMENT` is still `dev` (the
- * committed `wrangler.toml` value) fails closed for every public hostname
- * instead of opening the gate. `APP_URL` is the authoritative check because the
+ * must hold, so a deployed worker whose `ENVIRONMENT` is accidentally `dev`
+ * fails closed for every public hostname instead of opening the gate.
+ * `APP_URL` is the authoritative check because the
  * request hostname is client-forgeable (a spoofed `Host` header).
  */
 export function isDevBypass(env: Env, requestUrl: string | URL): boolean {

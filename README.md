@@ -106,8 +106,9 @@ the script builds `packages/render` first and then runs the three watchers in
 parallel (today's behaviour, unchanged).
 
 `deploy` (`apps/worker` → `wrangler deploy`) is deliberately **not** a turbo
-task — `turbo run deploy` fails with "Could not find task", so no pipeline can
-accidentally deploy. Deploys stay manual (see below).
+task — `turbo run deploy` fails with "Could not find task", so a local build
+pipeline cannot accidentally deploy. Production deploys run from
+`.github/workflows/deploy.yml` on every push to `main` (see below).
 
 ### CI
 
@@ -116,6 +117,16 @@ checkout → pnpm 10.7.1 (`pnpm/action-setup`) → Node 22 with pnpm store cache
 `pnpm install --frozen-lockfile` → `pnpm typecheck` → `pnpm test` → `pnpm build`,
 with `.turbo` restored from `actions/cache` keyed on `pnpm-lock.yaml`. Superseded
 runs on the same ref are cancelled. No secrets, no deploy step.
+
+`.github/workflows/deploy.yml` runs on every push to `main` (and on-demand via
+`workflow_dispatch`). It repeats the same `typecheck` → `test` → `build` gate,
+applies pending D1 migrations, deploys the worker, then builds the web app with
+`VITE_API_URL=https://linkedin-poster-worker.puffythoughts.workers.dev` and
+deploys it to Cloudflare Pages. It needs the repo secrets
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and a concurrency group
+queues deploys so two pushes can never deploy at once. Migrations are
+forward-only and non-lossy; `pnpm test` fails a migration that contains an
+unapproved destructive statement (see `apps/worker/test/migrations-guard.test.ts`).
 
 ## Local development
 
@@ -129,6 +140,13 @@ pnpm dev
 
 - Worker: http://localhost:8787 (API, `/health`)
 - Web:   http://localhost:5173 (proxies `/api` and `/health` to the worker)
+
+`apps/worker/wrangler.toml` commits the production `[vars]` (`ENVIRONMENT =
+"production"`, the production `LINKEDIN_REDIRECT_URI`, the real `database_id`).
+`wrangler dev` merges `apps/worker/.dev.vars` on top of `[vars]`, so
+`.dev.vars.example` overrides `ENVIRONMENT=dev` and
+`LINKEDIN_REDIRECT_URI=http://localhost:8787/api/auth/callback` locally; `pnpm
+dev` works unchanged as long as you copy `.dev.vars.example` to `.dev.vars`.
 
 Local dev runs with the auth gate **off** only when `APP_URL` (set in
 `.dev.vars`, see below) and the request host are both local while
@@ -435,10 +453,15 @@ Worker config lives in `apps/worker/wrangler.toml`, Pages config in
 
 | Location | Values |
 |---|---|
-| `apps/worker/wrangler.toml` `[vars]` — committed, non-secret | `LINKEDIN_REDIRECT_URI`, `DEFAULT_DAILY_CAP`, `ENVIRONMENT`, optional `SESSION_TTL_SECONDS` |
+| `apps/worker/wrangler.toml` `[vars]` — committed, non-secret production values | `LINKEDIN_REDIRECT_URI` (`https://linkedin-poster-worker.puffythoughts.workers.dev/api/auth/callback`), `DEFAULT_DAILY_CAP`, `ENVIRONMENT="production"`, optional `SESSION_TTL_SECONDS` |
 | optional opt-in var (not committed; `.dev.vars` locally, dashboard/var in prod) | `ENABLE_DEBUG_SCHEDULER="true"` for `POST /api/debug/run-scheduler` — leave unset in production |
 | Worker secrets — `pnpm exec wrangler secret put` in production, `apps/worker/.dev.vars` locally | the eight names below |
-| `.dev.vars` only (local dev) | `APP_URL` (local origin) |
+| `.dev.vars` only (local dev) | `APP_URL` (local origin), plus `ENVIRONMENT=dev` and the localhost `LINKEDIN_REDIRECT_URI` overriding the committed production `[vars]` |
+| GitHub repository secrets (deploy workflow) | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
+
+`wrangler dev` merges `.dev.vars` on top of `[vars]`, so the local overrides in
+`apps/worker/.dev.vars.example` keep `pnpm dev` working with the committed
+production values in `wrangler.toml`.
 
 `APP_URL` is intentionally absent from the committed `wrangler.toml` so a deploy
 can never inherit a local origin; set it to the deployed Pages origin in
@@ -472,14 +495,17 @@ That is eight secrets; the numbered steps below set all of them.
    pnpm exec wrangler login
    ```
 
-2. **Create the D1 database and the R2 bucket** and paste the returned
-   `database_id` into `[[d1_databases]]` in `apps/worker/wrangler.toml`
-   (replacing the all-zeros placeholder).
+2. **Create the D1 database and the R2 bucket.** `apps/worker/wrangler.toml`
+   already commits the production `database_id`
+   (`634987d8-722b-43a7-b707-0ba2d19a5ebf`) for this deployment; when you
+   self-host on your own account, create a database and replace that value with
+   the returned id. The deploy workflow applies pending migrations before every
+   worker deploy; to apply them by hand:
 
    ```bash
    cd apps/worker
-   pnpm exec wrangler d1 create linkedin-poster-db
-   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote   # schema (0001, 0002, 0003, 0004, 0005)
+   pnpm exec wrangler d1 create linkedin-poster-db        # self-hosting only
+   pnpm exec wrangler d1 migrations apply linkedin-poster-db --remote
    pnpm exec wrangler r2 bucket create linkedin-poster-media             # image posts
    ```
 
@@ -498,18 +524,27 @@ That is eight secrets; the numbered steps below set all of them.
    now-unused `oauth_states` table). Note that migrations are not idempotent by
    design (`0003_media` runs plain `ALTER TABLE … ADD COLUMN`), so apply each one
    once; the runtime fallback tolerates an already-added column. Migrations are
-   never applied by a build or by `wrangler deploy` — only by this command (or
-   by that runtime fallback).
+   never applied by a build or by `wrangler deploy` — they are applied by the
+   deploy workflow's `wrangler d1 migrations apply --remote` step before the
+   worker deploy (or by this command, or by that runtime fallback).
 
-3. **Deploy the web app first** so you learn its Pages URL — the worker cannot
-   be configured without it.
+   Migrations are **forward-only and non-lossy**: never edit an applied
+   migration file, and never `DROP`/`DELETE`/`TRUNCATE` data in a new one. To
+   change shape, add a new migration that adds columns and backfills. A
+   genuinely destructive migration needs the operator's approval and a
+   `-- destructive-approved: <reason>` marker comment; `pnpm test`
+   (`apps/worker/test/migrations-guard.test.ts`) rejects unmarked destructive
+   migrations.
+
+3. **Create the Pages project on the first bootstrap deploy.** Subsequent
+   merges to `main` deploy it automatically from `.github/workflows/deploy.yml`.
 
    ```bash
    # from the repo root — builds packages/render first, then apps/web
-   VITE_API_URL=https://linkedin-poster-worker.<account>.workers.dev \
+   VITE_API_URL=https://linkedin-poster-worker.puffythoughts.workers.dev \
      pnpm exec turbo run build --filter=@linkedin-poster/web --force
    cd apps/web
-   pnpm exec wrangler pages deploy dist    # first run creates the project; note the printed *.pages.dev URL
+   pnpm exec wrangler pages deploy dist --project-name linkedin-poster-web --branch main
    ```
 
    `VITE_API_URL` is baked into the bundle at build time. `apps/web/turbo.json`
@@ -517,7 +552,9 @@ That is eight secrets; the numbered steps below set all of them.
    the cache; `--force` is kept as a harmless belt-and-braces. The worker URL is
    the worker name from `apps/worker/wrangler.toml` (`linkedin-poster-worker`)
    plus your `workers.dev` subdomain, so you can predict it; if it turns out
-   different, re-run step 3 after step 6 (one extra `pages deploy`).
+   different (or you self-host under another account), change the
+   `VITE_API_URL` values in `.github/workflows/deploy.yml` and re-run the
+   workflow.
 
    `apps/web/public/_redirects` (`/* /index.html 200`) ships in `dist` and gives
    Pages the SPA fallback it does not have built in. Keep it: without it every
@@ -527,14 +564,12 @@ That is eight secrets; the numbered steps below set all of them.
    a prebuilt `dist`, set `VITE_API_URL` as a build-time environment variable in
    the Pages project — a Git build ignores your shell.
 
-4. **Point the worker at both URLs.** `LINKEDIN_REDIRECT_URI` in
-   `apps/worker/wrangler.toml` `[vars]`, and `APP_URL` as a Worker secret — it
-   is deliberately **not** committed to `wrangler.toml`:
-
-   ```toml
-   LINKEDIN_REDIRECT_URI = "https://linkedin-poster-worker.<account>.workers.dev/api/auth/callback"
-   ENVIRONMENT = "production"
-   ```
+4. **Point the worker at both URLs.** The production values are already
+   committed in `apps/worker/wrangler.toml` `[vars]`
+   (`LINKEDIN_REDIRECT_URI = "https://linkedin-poster-worker.puffythoughts.workers.dev/api/auth/callback"`,
+   `ENVIRONMENT = "production"`; edit them there if you self-host under a
+   different origin). `APP_URL` is a Worker secret — it is deliberately **not**
+   committed to `wrangler.toml`:
 
    ```bash
    cd apps/worker
@@ -543,7 +578,8 @@ That is eight secrets; the numbered steps below set all of them.
 
    Leave `DEFAULT_DAILY_CAP = "5"` unless you want a different daily limit.
    `ENVIRONMENT = "production"` closes the local dev bypass — anything other
-   than `dev` (including unset) is treated as production. The bypass also
+   than `dev` (including unset) is treated as production; local `pnpm dev`
+   overrides it to `dev` through `apps/worker/.dev.vars`. The bypass also
    requires a local `APP_URL` and a local request hostname, so it cannot fire
    on a public hostname even if this step is forgotten. The manual scheduler
    trigger (`POST /api/debug/run-scheduler`) is disabled unless
@@ -569,16 +605,22 @@ That is eight secrets; the numbered steps below set all of them.
    generated `APP_PASSWORD`, `AGENT_TOKEN` and `TOKEN_ENCRYPTION_KEY` in a
    password manager — they are not retrievable from Cloudflare afterwards.
 
-6. **Deploy the worker.**
+6. **Deploy.** Production deploys are automated: add the repository secrets
+   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, then merge to `main` (or
+   run **Deploy** via `workflow_dispatch`). The workflow runs
+   `typecheck`/`test`/`build`, applies pending D1 migrations, deploys the
+   worker (which installs the */15 cron trigger), then builds and deploys the
+   web app. To deploy the worker by hand before the first workflow run:
 
    ```bash
    cd apps/worker
-   pnpm exec wrangler deploy            # also installs the */15 cron trigger
+   pnpm exec wrangler deploy
    ```
 
-   `deploy` is intentionally not a turbo task, so this is always manual.
-   Everything gated answers `503 auth_not_configured` until the secrets from
-   steps 4–5 are in place — that is the fail-closed default, not a bug.
+   `deploy` is intentionally not a turbo task, so no local build pipeline
+   deploys. Everything gated answers `503 auth_not_configured` until the
+   secrets from steps 4–5 are in place — that is the fail-closed default, not
+   a bug.
 
 7. **Register the redirect URI** in the LinkedIn Developer Portal (your app →
    **Auth**), exactly as it appears in `LINKEDIN_REDIRECT_URI` — scheme, host
@@ -603,7 +645,7 @@ curl -i $W/api/posts
 # 3. Secrets arrived: expect all eight names (no values are printed)
 cd apps/worker && pnpm exec wrangler secret list
 
-# 4. Schema is applied: all five migrations show as applied
+# 4. Schema is applied: all migrations show as applied
 pnpm exec wrangler d1 migrations list linkedin-poster-db --remote
 
 # 5. Image storage is bound: expect the MEDIA bucket name
@@ -663,6 +705,10 @@ path in local dev only, and only when `ENABLE_DEBUG_SCHEDULER=true` is set.)
 
 ### Updating an existing deployment
 
+Merging to `main` updates everything automatically via
+`.github/workflows/deploy.yml`: pending D1 migrations, then the worker, then the
+web app. To do it by hand (for example before the workflow is wired up):
+
 ```bash
 # from the repo root
 pnpm install                                                  # if dependencies changed
@@ -672,16 +718,19 @@ pnpm exec wrangler deploy                                     # worker first
 
 # back at the repo root: rebuild the SPA against the worker URL
 cd ../..
-VITE_API_URL=https://linkedin-poster-worker.<account>.workers.dev \
+VITE_API_URL=https://linkedin-poster-worker.puffythoughts.workers.dev \
   pnpm exec turbo run build --filter=@linkedin-poster/web --force
 cd apps/web
-pnpm exec wrangler pages deploy dist                          # then the SPA
+pnpm exec wrangler pages deploy dist --project-name linkedin-poster-web --branch main
 ```
 
 Deploy the worker before the web app: the new API is additive for the old UI for
 a few seconds, whereas a new UI calling endpoints that do not exist yet would
 show errors. Never re-run `wrangler d1 create` and never edit `database_id` for an
-existing database — that is how you lose the posts.
+existing database — that is how you lose the posts. Migrations are forward-only
+and non-lossy: never edit an applied migration, and never add a destructive
+statement without the operator's approval and a `-- destructive-approved:
+<reason>` marker comment (`pnpm test` enforces this).
 
 ### Rolling back
 
@@ -694,8 +743,10 @@ existing database — that is how you lose the posts.
   only add `posts` columns (`ALTER TABLE … ADD COLUMN`), so an older worker still runs
   against the newer schema. `0005_drop_oauth_states` is the one destructive
   migration — it drops the `oauth_states` table, which is safe because the OAuth
-  state is now stateless (nothing reads or writes it); any future destructive
-  change needs its own migration and a data backup (`wrangler d1 export`).
+  state is now stateless (nothing reads or writes it); it carries a
+  `-- destructive-approved:` marker for the migration guard. Any future
+  destructive change needs the operator's approval, its own migration and a data
+  backup (`wrangler d1 export`).
 
 ### Optional: custom domains
 

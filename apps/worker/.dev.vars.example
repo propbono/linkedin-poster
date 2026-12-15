@@ -20,13 +20,19 @@ DEEPSEEK_API_KEY=
 # deployed Pages origin in production.
 APP_URL=http://localhost:5173
 
+# Local overrides for the production values committed in wrangler.toml.
+# `wrangler dev` merges `.dev.vars` over `[vars]`, so these win locally and
+# keep `pnpm dev` working (ENVIRONMENT=dev is what enables the dev bypass).
+# Real deploys use the committed `[vars]`, never this file.
+ENVIRONMENT=dev
+LINKEDIN_REDIRECT_URI=http://localhost:8787/api/auth/callback
+
 # --- Access control -------------------------------------------------------
 # The app is single-operator and fails closed. Set BOTH APP_PASSWORD and
 # AUTH_SECRET to turn the login gate on (browser login + session tokens).
-# With `ENVIRONMENT = "dev"` in wrangler.toml, AUTH_SECRET empty and a local
-# APP_URL (see above), the gate is off so local dev keeps working without
-# secrets. Never leave a real password here in production — use
-# `wrangler secret put` instead.
+# With `ENVIRONMENT=dev` above, AUTH_SECRET empty and a local APP_URL (see
+# above), the gate is off so local dev keeps working without secrets. Never
+# leave a real password here in production — use `wrangler secret put` instead.
 
 # Operator password for the browser login (POST /api/auth/login).
 APP_PASSWORD=
