@@ -216,8 +216,10 @@ posted:
 - length capped at 2,950 characters (UTF-16 code units; a safety margin under LinkedIn's documented 3,000)
 
 The UI preview uses the same `packages/render` code as the worker, so the
-preview is byte-for-byte what LinkedIn receives — and it shows the image that
-will attach, so nothing is silently dropped. `RenderResult.images` carries the
+preview text is byte-for-byte what LinkedIn receives. The preview (and the
+dashboard's posted history) renders a LinkedIn-style card — author row, exact
+text, full-width image, link card when there is one, and the first comment — so
+the image that will attach is shown and nothing is silently dropped. `RenderResult.images` carries the
 references and `RenderResult.dropped_link_url` reports a link card that was
 discarded because the post has an image.
 
@@ -279,7 +281,8 @@ A link in the post body can cost reach, so the app can publish **one comment
 under the post** instead. Set it per post:
 
 - **Composer:** the “First comment (optional)” box under the schedule field. The
-  rendered preview below it is exactly what will be posted.
+  rendered comment appears in the LinkedIn preview card exactly as it will be
+  posted.
 - **Frontmatter:** `first_comment: <Markdown>` (alias `firstComment`).
   It is a single-line value, and `\n` writes a line break.
 - **HTTP:** `first_comment` on `POST /api/posts`, `POST /api/agent/posts` and
