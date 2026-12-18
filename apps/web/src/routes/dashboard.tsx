@@ -1,7 +1,7 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { Post } from '@linkedin-poster/render';
-import { useStats, usePosts, deletePost } from '../api';
+import { useStats, usePosts, useAuthStatus, deletePost } from '../api';
 import { PostList } from '../components/PostList';
 
 export function Dashboard() {
@@ -9,6 +9,8 @@ export function Dashboard() {
   const queryClient = useQueryClient();
   const stats = useStats();
   const posts = usePosts();
+  const auth = useAuthStatus();
+  const authorName = auth.data?.name ?? null;
 
   const removeMutation = useMutation({
     mutationFn: deletePost,
@@ -60,6 +62,7 @@ export function Dashboard() {
         <h2>Pending &amp; needs attention</h2>
         <PostList
           posts={[...pending, ...problem]}
+          authorName={authorName}
           onEdit={(p: Post) => navigate({ to: '/compose/$postId', params: { postId: p.id } })}
           onRemove={(p: Post) => {
             if (confirm(`Remove this post?\n\n${p.rendered_text.slice(0, 120)}`)) {
@@ -72,7 +75,7 @@ export function Dashboard() {
 
       <div className="card">
         <h2>Posted history</h2>
-        <PostList posts={posted} />
+        <PostList posts={posted} authorName={authorName} />
       </div>
     </div>
   );

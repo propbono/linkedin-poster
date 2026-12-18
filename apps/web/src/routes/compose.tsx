@@ -5,6 +5,7 @@ import { renderMarkdown, LINKEDIN_MAX_CHARS, LINKEDIN_MAX_COMMENT_CHARS } from '
 import {
   usePost,
   useSettings,
+  useAuthStatus,
   createPosts,
   updatePost,
   parseMarkdownFile,
@@ -30,6 +31,7 @@ export function Compose() {
 
   const postQuery = usePost(postId);
   const settingsQuery = useSettings();
+  const authQuery = useAuthStatus();
 
   const [markdown, setMarkdown] = useState('');
   const [firstComment, setFirstComment] = useState('');
@@ -193,10 +195,8 @@ export function Compose() {
             <div className={`char-count ${commentOverLimit ? 'over' : ''}`}>
               {renderedComment.char_count} / {LINKEDIN_MAX_COMMENT_CHARS} comment characters
             </div>
-            {firstComment.trim() !== '' && (
-              <div className="preview comment-preview">
-                {renderedComment.text || '(renders to nothing — no comment will be posted)'}
-              </div>
+            {firstComment.trim() !== '' && !renderedComment.text && (
+              <div className="hint">(renders to nothing — no comment will be posted)</div>
             )}
           </div>
 
@@ -250,8 +250,14 @@ export function Compose() {
         </div>
 
         <div className="card">
-          <h2>LinkedIn preview (exact text)</h2>
-          <Preview markdown={markdown} imageUrl={editing ? postQuery.data?.image_url : undefined} />
+          <h2>LinkedIn preview</h2>
+          <Preview
+            markdown={markdown}
+            imageUrl={editing ? postQuery.data?.image_url : undefined}
+            authorName={authQuery.data?.name ?? null}
+            scheduledAt={fromLocalInput(scheduleLocal) || null}
+            firstComment={renderedComment.text || null}
+          />
         </div>
       </div>
 

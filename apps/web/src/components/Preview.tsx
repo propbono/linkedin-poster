@@ -1,19 +1,31 @@
 import { renderMarkdown, LINKEDIN_MAX_CHARS } from '@linkedin-poster/render';
+import { PostPreviewCard } from './PostPreviewCard';
 
 /**
- * Exact-text preview plus the attachments that will be sent.
+ * LinkedIn-style preview of what will be sent, using the same card as the
+ * dashboard's post list. The exact text is `renderMarkdown(markdown).text`
+ * (preview == posted payload); the card shows the single image attachment
+ * (the `feedshare-image` path) or the link card, plus the first comment.
  *
- * The image block mirrors what the worker will attach (the single image on the
- * `feedshare-image` path), so nothing in the Markdown disappears silently. Alt
- * text is not previewed as a caption because LinkedIn's image path has no
- * reliable alt-text field.
+ * Operational notes (image URL, char count, over-limit, dropped link,
+ * multi-image error) stay as small notes beside/under the card so nothing in
+ * the Markdown disappears silently. Alt text is not previewed as a caption
+ * because LinkedIn's image path has no reliable alt-text field.
  */
 export function Preview({
   markdown,
   imageUrl,
+  authorName,
+  status = 'PENDING',
+  scheduledAt,
+  firstComment,
 }: {
   markdown: string;
   imageUrl?: string | null;
+  authorName?: string | null;
+  status?: 'PENDING' | 'POSTED' | 'FAILED' | 'AUTH_NEEDED';
+  scheduledAt?: string | null;
+  firstComment?: string | null;
 }) {
   const rendered = renderMarkdown(markdown);
   const over = rendered.char_count > LINKEDIN_MAX_CHARS;
@@ -22,24 +34,29 @@ export function Preview({
 
   return (
     <div>
-      <div className={`preview ${rendered.text ? '' : 'empty'}`}>
-        {rendered.text || 'Nothing to preview yet — the exact plain text LinkedIn will receive appears here.'}
-      </div>
+      <PostPreviewCard
+        authorName={authorName}
+        text={rendered.text}
+        placeholder="Nothing to preview yet — the exact plain text LinkedIn will receive appears here."
+        imageUrl={image?.url}
+        hasLinkCard={rendered.has_link_card}
+        linkUrl={rendered.link_url}
+        status={status}
+        scheduledAt={scheduledAt}
+        firstComment={firstComment}
+      />
 
       {image && (
-        <div className="attachment">
-          <div className="attachment-head">Image attachment</div>
-          <img className="attachment-thumb" src={image.url} alt="" loading="lazy" />
-          <code className="attachment-url">{image.url}</code>
-          <div className="hint">
-            Attached by LinkedIn's image share. LinkedIn does not receive alt text on this path.
-          </div>
-          {extraImages > 0 && (
-            <div className="error-text">
-              {rendered.images.length} image references found — LinkedIn takes one image per post, so
-              this post will be rejected. Remove all but one.
-            </div>
-          )}
+        <div className="hint" style={{ marginTop: 8 }}>
+          Image attachment: <code className="attachment-url">{image.url}</code>. Attached by
+          LinkedIn's image share — LinkedIn does not receive alt text on this path.
+        </div>
+      )}
+
+      {extraImages > 0 && (
+        <div className="error-text" style={{ marginTop: 8 }}>
+          {rendered.images.length} image references found — LinkedIn takes one image per post, so
+          this post will be rejected. Remove all but one.
         </div>
       )}
 

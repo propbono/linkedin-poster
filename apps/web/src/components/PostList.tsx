@@ -1,14 +1,17 @@
 import type { Post } from '@linkedin-poster/render';
 import { linkedinUrl, formatDate } from '../api';
+import { PostPreviewCard } from './PostPreviewCard';
 
 interface Props {
   posts: Post[];
+  /** Connected account's display name, for the card's author row. */
+  authorName?: string | null;
   onEdit?: (post: Post) => void;
   onRemove?: (post: Post) => void;
   showError?: boolean;
 }
 
-export function PostList({ posts, onEdit, onRemove, showError }: Props) {
+export function PostList({ posts, authorName, onEdit, onRemove, showError }: Props) {
   if (posts.length === 0) {
     return <div className="empty-state">Nothing here yet.</div>;
   }
@@ -17,18 +20,27 @@ export function PostList({ posts, onEdit, onRemove, showError }: Props) {
     <div>
       {posts.map((post) => (
         <div className="row" key={post.id}>
-          <div className="post-text">
-            <div>
+          <div className="post-main">
+            <div className="post-row-meta">
               <span className={`status-pill ${post.status}`}>{post.status}</span>{' '}
               <span className="post-meta">{formatDate(post.scheduled_at)}</span>
             </div>
-            <div style={{ marginTop: 6 }}>{post.rendered_text}</div>
+            <PostPreviewCard
+              authorName={authorName}
+              text={post.rendered_text}
+              imageUrl={post.image_url}
+              hasLinkCard={post.has_link_card}
+              linkUrl={post.link_url}
+              status={post.status}
+              scheduledAt={post.scheduled_at}
+              postedAt={post.posted_at}
+              firstComment={post.first_comment_text}
+            />
             {post.status === 'POSTED' && linkedinUrl(post.linkedin_post_urn) && (
               <div className="post-meta">
                 <a href={linkedinUrl(post.linkedin_post_urn)!} target="_blank" rel="noreferrer">
                   View on LinkedIn ↗
                 </a>
-                {' · '}posted {formatDate(post.posted_at)}
               </div>
             )}
             {showError && post.error_log && (
