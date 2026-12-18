@@ -99,8 +99,90 @@ body {
 }
 .row:last-child { border-bottom: none; }
 
-.post-text { white-space: pre-wrap; font-size: 14px; flex: 1; }
+.post-main { flex: 1; min-width: 0; }
+.post-row-meta { margin-bottom: 6px; }
 .post-meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+@media (max-width: 600px) {
+  .row { flex-wrap: wrap; }
+  .row .actions { width: 100%; justify-content: flex-end; }
+  .topbar { flex-wrap: wrap; gap: 8px 16px; padding: 12px 16px; }
+  .topbar nav { flex-wrap: wrap; gap: 8px; }
+}
+
+/* LinkedIn-style post preview card (dashboard lists + compose preview). */
+.li-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  max-width: 555px;
+}
+.li-card-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 0; }
+.li-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+.li-avatar-sm { width: 28px; height: 28px; font-size: 11px; }
+.li-author { min-width: 0; }
+.li-author-name { font-size: 14px; font-weight: 600; line-height: 1.2; }
+.li-author-meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.li-post-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 10px 16px 14px;
+}
+.li-post-text.empty { color: var(--muted); }
+.li-post-image {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #eef1f4;
+  border-top: 1px solid var(--border);
+}
+.li-link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 16px 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f9fafb;
+  color: var(--text);
+  text-decoration: none;
+}
+.li-link-card:hover { background: #eef3f8; border-color: #c9d7e6; }
+.li-link-card-title { font-size: 13px; font-weight: 600; }
+.li-link-card-url { font-size: 12px; color: var(--muted); word-break: break-all; }
+.li-comment {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border);
+  background: #fafbfc;
+}
+.li-comment-body { min-width: 0; flex: 1; }
+.li-comment-author { font-size: 12px; font-weight: 600; }
+.li-comment-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.45;
+  margin-top: 2px;
+}
 
 .actions { display: flex; gap: 8px; flex-shrink: 0; }
 
@@ -175,17 +257,7 @@ textarea:focus, input:focus, select:focus { outline: 2px solid #d0e3f5; border-c
 .char-count { font-size: 12px; color: var(--muted); text-align: right; margin-top: 4px; }
 .char-count.over { color: var(--danger); font-weight: 600; }
 
-/* Image attachment block in the compose preview (one image per post). */
-.attachment {
-  margin-top: 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: #fff;
-}
-.attachment-head { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 8px; }
-.attachment-thumb { display: block; max-width: 100%; max-height: 260px; border-radius: 6px; margin-bottom: 8px; }
-.attachment-url { display: block; font-size: 12px; word-break: break-all; margin-bottom: 6px; }
+.attachment-url { font-size: 12px; word-break: break-all; }
 .draft-attachment { font-size: 12px; color: var(--muted); margin-top: 6px; word-break: break-all; }
 
 .field { margin-bottom: 14px; }
