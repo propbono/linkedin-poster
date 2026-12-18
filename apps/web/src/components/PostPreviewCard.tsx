@@ -68,6 +68,16 @@ function linkCardTitle(url: string): string {
   }
 }
 
+/** A link-card href is only safe to render for http(s) destinations. */
+function isHttpUrl(url: string): boolean {
+  try {
+    const protocol = new URL(url).protocol;
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function PostPreviewCard({
   authorName,
   text,
@@ -83,7 +93,7 @@ export function PostPreviewCard({
   const name = authorName?.trim() || 'You';
   const initials = authorInitials(name);
   const timeline = postTimelineLabel({ status, scheduledAt, postedAt });
-  const showLinkCard = !!hasLinkCard && !!linkUrl;
+  const showLinkCard = !!hasLinkCard && linkUrl != null && isHttpUrl(linkUrl);
 
   return (
     <article className="li-card">

@@ -31,6 +31,12 @@ export function Preview({
   const over = rendered.char_count > LINKEDIN_MAX_CHARS;
   const image = rendered.images[0] ?? (imageUrl ? { url: imageUrl } : undefined);
   const extraImages = rendered.images.length - 1;
+  const hasImage = image !== undefined;
+  const hasLinkCard = !hasImage && rendered.has_link_card;
+  const linkUrl = hasImage ? null : rendered.link_url;
+  const droppedLinkUrl = hasImage
+    ? (rendered.link_url ?? rendered.dropped_link_url)
+    : rendered.dropped_link_url;
 
   return (
     <div>
@@ -39,8 +45,8 @@ export function Preview({
         text={rendered.text}
         placeholder="Nothing to preview yet — the exact plain text LinkedIn will receive appears here."
         imageUrl={image?.url}
-        hasLinkCard={rendered.has_link_card}
-        linkUrl={rendered.link_url}
+        hasLinkCard={hasLinkCard}
+        linkUrl={linkUrl}
         status={status}
         scheduledAt={scheduledAt}
         firstComment={firstComment}
@@ -60,9 +66,9 @@ export function Preview({
         </div>
       )}
 
-      {rendered.dropped_link_url && (
+      {droppedLinkUrl && (
         <div className="hint" style={{ marginTop: 8 }}>
-          Link card dropped: <code>{rendered.dropped_link_url}</code>. A post shows either a link
+          Link card dropped: <code>{droppedLinkUrl}</code>. A post shows either a link
           card or an image, and the image wins.
         </div>
       )}
@@ -70,7 +76,7 @@ export function Preview({
       <div className={`char-count ${over ? 'over' : ''}`}>
         {rendered.char_count} / {LINKEDIN_MAX_CHARS} characters
         {over ? ' — over the LinkedIn limit' : ''}
-        {rendered.has_link_card ? ' · link card: ' + rendered.link_url : ''}
+        {hasLinkCard ? ' · link card: ' + linkUrl : ''}
       </div>
     </div>
   );

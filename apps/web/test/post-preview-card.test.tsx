@@ -75,6 +75,14 @@ describe('PostPreviewCard', () => {
     expect(html).toContain('Nothing to preview yet');
     expect(html).toContain('li-post-text empty');
   });
+
+  it('does not render a link card for a non-http(s) link URL', () => {
+    const html = renderToStaticMarkup(
+      <PostPreviewCard text="body" hasLinkCard linkUrl="javascript:alert(1)" />,
+    );
+    expect(html).not.toContain('li-link-card');
+    expect(html).not.toContain('javascript:alert(1)');
+  });
 });
 
 describe('PostPreviewCard helpers', () => {
@@ -144,5 +152,20 @@ describe('compose Preview', () => {
     expect(html).toContain('2 image references found');
     expect(html).toContain('Link card dropped');
     expect(html).not.toContain('class="li-link-card"');
+  });
+
+  it('suppresses the link card when a frontmatter image is present (image wins)', () => {
+    const html = renderToStaticMarkup(
+      <Preview
+        markdown="Read this: https://example.com/post"
+        imageUrl="https://example.com/pic.png"
+        scheduledAt={scheduledAt}
+      />,
+    );
+
+    expect(html).toContain('src="https://example.com/pic.png"');
+    expect(html).not.toContain('class="li-link-card"');
+    expect(html).toContain('Link card dropped');
+    expect(html).toContain('https://example.com/post');
   });
 });
